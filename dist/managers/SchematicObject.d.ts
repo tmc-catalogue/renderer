@@ -127,6 +127,8 @@ export declare class SchematicObject extends EventEmitter {
      *   onProgress: (p) => console.log(`${p.progress * 100}%: ${p.message}`)
      * });
      */
+    /** Resolves once the initial mesh build has been added to the scene. */
+    whenMeshesReady(): Promise<void>;
     export(options?: ExportOptions): Promise<ExportResult>;
     /**
      * Export as GLB (binary GLTF) - recommended for most use cases

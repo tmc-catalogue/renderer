@@ -74,6 +74,8 @@ export declare class CameraManager extends EventEmitter {
     flyControls: FlyControls | null;
     private flyControlsEnabled;
     shulkrControls: ShulkrControls | null;
+    /** Per-frame callbacks run after the active controls update (dt in seconds). */
+    readonly frameHooks: Set<(deltaTime: number) => void>;
     private autoOrbitEnabled;
     private autoOrbitAnimationId;
     private autoOrbitStartTime;
@@ -147,6 +149,7 @@ export declare class CameraManager extends EventEmitter {
     private setupControlEvents;
     private setupIsometricControls;
     update(deltaTime?: number): void;
+    private updateControls;
     /**
      * shulkr.com-style WASD flight over the damped orbit rig. Unlike fly mode this keeps
      * orbit/pan/zoom fully active — keys just glide the whole rig through the scene.

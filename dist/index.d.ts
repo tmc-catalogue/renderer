@@ -1,4 +1,5 @@
 export { SchematicViewer, createSchematicViewer } from "./viewer";
+export type { MaterialCount, PickedBlock, SchematicFormat, SchematicInfo, ViewMode, } from "./viewer";
 export type { SchematicViewerOptions, ViewerMode, ViewerControls } from "./viewer";
 export { SchematicRenderer } from "./SchematicRenderer";
 export { SchematicRendererContext } from "./SchematicRendererContext";
