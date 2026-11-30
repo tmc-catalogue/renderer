@@ -609,6 +609,11 @@ export class SchematicObject extends EventEmitter {
 	 *   onProgress: (p) => console.log(`${p.progress * 100}%: ${p.message}`)
 	 * });
 	 */
+	/** Resolves once the initial mesh build has been added to the scene. */
+	public whenMeshesReady(): Promise<void> {
+		return this.meshesReady;
+	}
+
 	public async export(options: ExportOptions = {}): Promise<ExportResult> {
 		// Wait for meshes to be ready
 		await this.meshesReady;

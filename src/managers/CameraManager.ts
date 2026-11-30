@@ -91,6 +91,8 @@ export class CameraManager extends EventEmitter {
 	public flyControls: FlyControls | null = null;
 	private flyControlsEnabled: boolean = false;
 	public shulkrControls: ShulkrControls | null = null;
+	/** Per-frame callbacks run after the active controls update (dt in seconds). */
+	public readonly frameHooks = new Set<(deltaTime: number) => void>();
 
 	// Auto-orbit properties
 	private autoOrbitEnabled: boolean = false;
@@ -577,6 +579,11 @@ export class CameraManager extends EventEmitter {
 	}
 
 	public update(deltaTime: number = 0) {
+		this.updateControls(deltaTime);
+		for (const hook of this.frameHooks) hook(deltaTime);
+	}
+
+	private updateControls(deltaTime: number) {
 		// Update fly controls if active
 		if (this.flyControlsEnabled && this.flyControls) {
 			this.flyControls.update(deltaTime);
