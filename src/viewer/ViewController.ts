@@ -1,0 +1,455 @@
+// ViewController.ts
+// shulkr-style camera modes over the renderer's damped OrbitControls:
+//   orbit   — left drag rotates, right drag pans, wheel zooms to the cursor; one
+//             finger rotates, two fingers pinch-zoom and pan
+//   plan    — top-down; every drag pans, WASD pans, rotation locked
+//   explore — free flight: drag to look, WASD to move, Space/Shift up/down;
+//             touch UIs drive it through flyMove/flyVertical
+// Switching modes glides the camera there (each mode remembers where you left it).
+import * as THREE from "three";
+import { MOUSE, TOUCH } from "three";
+import type { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+
+export type ViewMode = "orbit" | "plan" | "explore";
+
+interface CamState {
+	position: THREE.Vector3;
+	target: THREE.Vector3;
+	near: number;
+	far: number;
+	minDistance: number;
+	maxDistance: number;
+}
+
+interface Tween {
+	from: { position: THREE.Vector3; target: THREE.Vector3 };
+	to: CamState;
+	elapsed: number;
+}
+
+export interface ViewControllerHost {
+	canvas: HTMLCanvasElement;
+	camera: () => THREE.PerspectiveCamera;
+	controls: () => OrbitControls | null;
+	/** World-space box around the build, or null before anything loads. */
+	bounds: () => THREE.Box3 | null;
+	invalidate: () => void;
+	setContinuous: (reason: string, active: boolean) => void;
+	/** The renderer's built-in WASD glide; only orbit mode leaves the keys to it. */
+	setGlideEnabled: (enabled: boolean) => void;
+}
+
+const TWEEN_SECONDS = 0.5;
+const ISO_DIR = new THREE.Vector3(0.7, 0.55, 0.7).normalize();
+const FLY_SPEED = 22;
+const PLAN_PAN_SPEED = 1.2;
+const LOOK_SENSITIVITY = 0.0022;
+const PITCH_LIMIT = Math.PI / 2 - 0.02;
+const EXPLORE_NEAR = 0.02;
+const UP = new THREE.Vector3(0, 1, 0);
+const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft", "ShiftRight"]);
+
+const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+const isTextInput = (target: EventTarget | null) => {
+	const el = target as HTMLElement | null;
+	if (!el) return false;
+	return (
+		el.tagName === "TEXTAREA" ||
+		el.tagName === "SELECT" ||
+		el.isContentEditable ||
+		(el.tagName === "INPUT" &&
+			!["checkbox", "radio", "button", "range", "submit"].includes((el as HTMLInputElement).type))
+	);
+};
+
+export class ViewController {
+	private mode: ViewMode = "orbit";
+	private saved = new Map<ViewMode, CamState>();
+	private tween: Tween | null = null;
+	private listeners = new Set<(mode: ViewMode) => void>();
+
+	private pressed = new Set<string>();
+	private yaw = 0;
+	private pitch = 0;
+	private flyPos = new THREE.Vector3();
+	private velocity = new THREE.Vector3();
+	private touchForward = 0;
+	private touchStrafe = 0;
+	private touchVertical = 0;
+	private looking: { pointer: number; x: number; y: number } | null = null;
+	private lookDirty = false;
+
+	public flySpeed = FLY_SPEED;
+
+	constructor(private host: ViewControllerHost) {
+		window.addEventListener("keydown", this.onKeyDown);
+		window.addEventListener("keyup", this.onKeyUp);
+		window.addEventListener("blur", this.onBlur);
+		host.canvas.addEventListener("pointerdown", this.onPointerDown);
+		window.addEventListener("pointermove", this.onPointerMove);
+		window.addEventListener("pointerup", this.onPointerUp);
+		window.addEventListener("pointercancel", this.onPointerUp);
+		host.canvas.addEventListener("contextmenu", this.onContextMenu);
+		this.applyBindings();
+	}
+
+	get viewMode(): ViewMode {
+		return this.mode;
+	}
+
+	onModeChange(listener: (mode: ViewMode) => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	/** Snap to the default three-quarter view of the build (used after loading). */
+	frame(): void {
+		this.saved.clear();
+		this.tween = null;
+		if (this.mode !== "orbit") this.switchTo("orbit");
+		const iso = this.isoFrame();
+		if (iso) this.apply(iso);
+	}
+
+	setViewMode(mode: ViewMode): void {
+		if (mode === this.mode) return;
+		this.saved.set(this.mode, this.capture());
+		const destination =
+			mode === "explore"
+				? null
+				: (this.saved.get(mode) ?? (mode === "plan" ? this.planFrame() : this.isoFrame()));
+		this.switchTo(mode);
+		if (destination) this.startTween(destination);
+	}
+
+	/** Touch joystick input for explore mode, each axis in -1..1. */
+	flyMove(forward: number, strafe: number): void {
+		this.touchForward = forward;
+		this.touchStrafe = strafe;
+		this.syncContinuous();
+	}
+
+	flyVertical(vertical: number): void {
+		this.touchVertical = vertical;
+		this.syncContinuous();
+	}
+
+	/** Called every frame after the orbit controls have updated. */
+	update(dt: number): void {
+		const step = Math.min(Math.max(dt, 0), 0.1);
+		if (this.tween) this.advanceTween(step);
+		else if (this.mode === "explore") this.updateFly(step);
+		else if (this.mode === "plan") this.updatePlanKeys(step);
+		this.syncContinuous();
+	}
+
+	dispose(): void {
+		window.removeEventListener("keydown", this.onKeyDown);
+		window.removeEventListener("keyup", this.onKeyUp);
+		window.removeEventListener("blur", this.onBlur);
+		this.host.canvas.removeEventListener("pointerdown", this.onPointerDown);
+		window.removeEventListener("pointermove", this.onPointerMove);
+		window.removeEventListener("pointerup", this.onPointerUp);
+		window.removeEventListener("pointercancel", this.onPointerUp);
+		this.host.canvas.removeEventListener("contextmenu", this.onContextMenu);
+		this.host.setContinuous("view-controller", false);
+		this.listeners.clear();
+	}
+
+	private switchTo(mode: ViewMode): void {
+		this.mode = mode;
+		this.pressed.clear();
+		this.looking = null;
+		this.touchForward = this.touchStrafe = this.touchVertical = 0;
+		this.velocity.set(0, 0, 0);
+		if (mode === "explore") this.enterExplore();
+		this.host.setGlideEnabled(mode === "orbit");
+		this.applyBindings();
+		this.host.invalidate();
+		for (const listener of this.listeners) listener(mode);
+	}
+
+	private applyBindings(): void {
+		const controls = this.host.controls();
+		if (!controls) return;
+		controls.enabled = this.mode !== "explore" && !this.tween;
+		controls.enableRotate = this.mode === "orbit";
+		controls.enablePan = true;
+		controls.zoomToCursor = true;
+		controls.screenSpacePanning = true;
+		if (this.mode === "plan") {
+			controls.mouseButtons = { LEFT: MOUSE.PAN, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
+			controls.touches = { ONE: TOUCH.PAN, TWO: TOUCH.DOLLY_PAN };
+		} else {
+			controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
+			controls.touches = { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
+		}
+	}
+
+	private enterExplore(): void {
+		const camera = this.host.camera();
+		const controls = this.host.controls();
+		const forward = new THREE.Vector3();
+		camera.getWorldDirection(forward);
+		this.pitch = Math.asin(THREE.MathUtils.clamp(forward.y, -1, 1));
+		this.yaw = Math.atan2(forward.x, forward.z);
+		this.flyPos.copy(camera.position);
+		camera.near = Math.min(camera.near, EXPLORE_NEAR);
+		camera.updateProjectionMatrix();
+		// the orbit rig still updates every frame; with the target one block ahead it must
+		// not clamp the distance or it would drag the camera
+		if (controls) {
+			controls.minDistance = 0;
+			controls.maxDistance = Infinity;
+		}
+		this.lookDirty = true;
+	}
+
+	private capture(): CamState {
+		const camera = this.host.camera();
+		const controls = this.host.controls();
+		return {
+			position: camera.position.clone(),
+			target: controls?.target.clone() ?? new THREE.Vector3(),
+			near: camera.near,
+			far: camera.far,
+			minDistance: controls?.minDistance ?? 0,
+			maxDistance: controls?.maxDistance ?? Infinity,
+		};
+	}
+
+	private apply(state: CamState): void {
+		const camera = this.host.camera();
+		const controls = this.host.controls();
+		camera.position.copy(state.position);
+		camera.near = state.near;
+		camera.far = state.far;
+		camera.updateProjectionMatrix();
+		if (controls) {
+			controls.target.copy(state.target);
+			controls.minDistance = state.minDistance;
+			controls.maxDistance = state.maxDistance;
+			controls.update();
+		}
+		camera.lookAt(state.target);
+		this.host.invalidate();
+	}
+
+	private startTween(to: CamState): void {
+		const camera = this.host.camera();
+		const controls = this.host.controls();
+		// widen the clip range up front so nothing pops while gliding
+		camera.near = Math.min(camera.near, to.near);
+		camera.far = Math.max(camera.far, to.far);
+		camera.updateProjectionMatrix();
+		this.tween = {
+			from: {
+				position: camera.position.clone(),
+				target: controls?.target.clone() ?? to.target.clone(),
+			},
+			to,
+			elapsed: 0,
+		};
+		if (controls) controls.enabled = false;
+		this.syncContinuous();
+	}
+
+	private advanceTween(dt: number): void {
+		const tween = this.tween!;
+		tween.elapsed += dt;
+		const t = Math.min(tween.elapsed / TWEEN_SECONDS, 1);
+		const k = ease(t);
+		const camera = this.host.camera();
+		const controls = this.host.controls();
+		camera.position.lerpVectors(tween.from.position, tween.to.position, k);
+		const target = new THREE.Vector3().lerpVectors(tween.from.target, tween.to.target, k);
+		if (controls) controls.target.copy(target);
+		camera.lookAt(target);
+		this.host.invalidate();
+		if (t < 1) return;
+		this.tween = null;
+		this.apply(tween.to);
+		this.applyBindings();
+	}
+
+	private updateFly(dt: number): void {
+		const forward = this.forward();
+		const right = new THREE.Vector3().crossVectors(forward, UP).normalize();
+		const dir = new THREE.Vector3();
+		if (this.pressed.has("KeyW")) dir.add(forward);
+		if (this.pressed.has("KeyS")) dir.sub(forward);
+		if (this.pressed.has("KeyD")) dir.add(right);
+		if (this.pressed.has("KeyA")) dir.sub(right);
+		if (this.pressed.has("Space")) dir.y += 1;
+		if (this.pressed.has("ShiftLeft") || this.pressed.has("ShiftRight")) dir.y -= 1;
+		dir.addScaledVector(forward, this.touchForward);
+		dir.addScaledVector(right, this.touchStrafe);
+		dir.y += this.touchVertical;
+		if (dir.lengthSq() > 1) dir.normalize();
+
+		// short exponential ease so starts and stops glide instead of snapping
+		const k = 1 - Math.pow(0.0001, dt);
+		this.velocity.lerp(dir.multiplyScalar(this.flySpeed), k);
+		const moving = this.velocity.lengthSq() > 1e-4;
+		if (!moving) this.velocity.set(0, 0, 0);
+		else this.flyPos.addScaledVector(this.velocity, dt);
+		if (!moving && !this.lookDirty) return;
+
+		const camera = this.host.camera();
+		camera.position.copy(this.flyPos);
+		const target = this.flyPos.clone().add(forward);
+		camera.lookAt(target);
+		// keep the orbit target just ahead so leaving explore orbits around where you look
+		this.host.controls()?.target.copy(target);
+		this.lookDirty = false;
+		this.host.invalidate();
+	}
+
+	private updatePlanKeys(dt: number): void {
+		const x = (this.pressed.has("KeyD") ? 1 : 0) - (this.pressed.has("KeyA") ? 1 : 0);
+		const z = (this.pressed.has("KeyS") ? 1 : 0) - (this.pressed.has("KeyW") ? 1 : 0);
+		if (!x && !z) return;
+		const camera = this.host.camera();
+		const controls = this.host.controls();
+		const height = controls ? camera.position.distanceTo(controls.target) : 20;
+		const move = new THREE.Vector3(x, 0, z)
+			.normalize()
+			.multiplyScalar(height * PLAN_PAN_SPEED * dt);
+		camera.position.add(move);
+		controls?.target.add(move);
+		this.host.invalidate();
+	}
+
+	private forward(): THREE.Vector3 {
+		return new THREE.Vector3(
+			Math.cos(this.pitch) * Math.sin(this.yaw),
+			Math.sin(this.pitch),
+			Math.cos(this.pitch) * Math.cos(this.yaw)
+		).normalize();
+	}
+
+	private look(dx: number, dy: number): void {
+		this.yaw -= dx * LOOK_SENSITIVITY;
+		this.pitch = THREE.MathUtils.clamp(
+			this.pitch - dy * LOOK_SENSITIVITY,
+			-PITCH_LIMIT,
+			PITCH_LIMIT
+		);
+		this.lookDirty = true;
+		this.host.invalidate();
+		this.syncContinuous();
+	}
+
+	private get active(): boolean {
+		return (
+			!!this.tween ||
+			!!this.looking ||
+			(this.mode === "explore" &&
+				(this.pressed.size > 0 ||
+					this.velocity.lengthSq() > 0 ||
+					!!this.touchForward ||
+					!!this.touchStrafe ||
+					!!this.touchVertical)) ||
+			(this.mode === "plan" && this.pressed.size > 0)
+		);
+	}
+
+	private syncContinuous(): void {
+		this.host.setContinuous("view-controller", this.active);
+	}
+
+	private isOurKey(e: KeyboardEvent): boolean {
+		if (this.mode === "orbit" || isTextInput(e.target) || e.ctrlKey || e.metaKey || e.altKey)
+			return false;
+		// only while the viewer is on screen
+		if (!this.host.canvas.isConnected || !this.host.canvas.offsetParent) return false;
+		return this.mode === "explore"
+			? MOVE_KEYS.has(e.code)
+			: ["KeyW", "KeyA", "KeyS", "KeyD"].includes(e.code);
+	}
+
+	private onKeyDown = (e: KeyboardEvent) => {
+		if (!this.isOurKey(e)) return;
+		e.preventDefault();
+		this.pressed.add(e.code);
+		this.syncContinuous();
+	};
+
+	private onKeyUp = (e: KeyboardEvent) => {
+		this.pressed.delete(e.code);
+	};
+
+	private onBlur = () => {
+		this.pressed.clear();
+		this.looking = null;
+	};
+
+	private onPointerDown = (e: PointerEvent) => {
+		if (this.mode !== "explore" || this.tween) return;
+		// touch: the first finger looks; extra fingers are ignored
+		if (this.looking) return;
+		this.looking = { pointer: e.pointerId, x: e.clientX, y: e.clientY };
+		this.syncContinuous();
+	};
+
+	private onPointerMove = (e: PointerEvent) => {
+		if (!this.looking || e.pointerId !== this.looking.pointer) return;
+		// touch look is sluggish at mouse sensitivity
+		const scale = e.pointerType === "touch" ? 1.6 : 1;
+		this.look((e.clientX - this.looking.x) * scale, (e.clientY - this.looking.y) * scale);
+		this.looking.x = e.clientX;
+		this.looking.y = e.clientY;
+	};
+
+	private onPointerUp = (e: PointerEvent) => {
+		if (this.looking?.pointer === e.pointerId) this.looking = null;
+	};
+
+	private onContextMenu = (e: MouseEvent) => {
+		e.preventDefault();
+	};
+
+	private isoFrame(): CamState | null {
+		const box = this.host.bounds();
+		if (!box || box.isEmpty()) return null;
+		const camera = this.host.camera();
+		const center = box.getCenter(new THREE.Vector3());
+		const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1);
+		const halfFov = THREE.MathUtils.degToRad(camera.fov) / 2;
+		const fitV = radius / Math.sin(halfFov);
+		const fitH = radius / Math.sin(Math.atan(Math.tan(halfFov) * camera.aspect));
+		const distance = Math.max(fitV, fitH) * 1.15;
+		return {
+			position: center.clone().addScaledVector(ISO_DIR, distance),
+			target: center,
+			near: Math.max(0.05, radius * 0.02),
+			far: distance * 3 + radius * 24,
+			minDistance: radius * 0.2,
+			maxDistance: distance * 3,
+		};
+	}
+
+	private planFrame(): CamState | null {
+		const box = this.host.bounds();
+		if (!box || box.isEmpty()) return null;
+		const camera = this.host.camera();
+		const size = box.getSize(new THREE.Vector3());
+		const center = box.getCenter(new THREE.Vector3());
+		const vFov = THREE.MathUtils.degToRad(camera.fov);
+		const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+		const height =
+			Math.max(size.z / 2 / Math.tan(vFov / 2), size.x / 2 / Math.tan(hFov / 2), 1) * 1.12 +
+			size.y / 2;
+		const target = new THREE.Vector3(center.x, box.max.y, center.z);
+		return {
+			// a hair of z offset keeps "north" up instead of an arbitrary spin at the pole
+			position: target.clone().add(new THREE.Vector3(0, height, 1e-3)),
+			target,
+			near: Math.max(0.05, height * 0.02),
+			far: height * 5 + size.y + 10,
+			minDistance: 1,
+			maxDistance: height * 4,
+		};
+	}
+}
