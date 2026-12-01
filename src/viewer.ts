@@ -198,7 +198,12 @@ export class SchematicViewer {
 			const r = this.renderer as any;
 			if (!this.container.clientWidth || !this.container.clientHeight) return;
 			r?.renderManager?.updateCanvasSize();
-			r?.invalidate();
+			// resizing clears the canvas; draw before this frame paints or it flashes black
+			try {
+				r?.renderManager?.render();
+			} catch {
+				/* not ready yet */
+			}
 		});
 		this.ro.observe(this.container);
 		this.options.onStatus?.({ phase: "ready", message: `mode: ${this.mode}` });
@@ -357,6 +362,13 @@ export class SchematicViewer {
 	private setupNavigation(renderer: any): void {
 		const cm = renderer.cameraManager;
 		if (!cm || this.options.controls === "fps") return;
+		// The unused creative preset binds PointerLockControls to this canvas, so it
+		// reacts to explore's pointer lock and covers the view with a "click to begin"
+		// menu on every unlock.
+		renderer.uiManager?.fpvOverlay?.remove();
+		for (const control of cm.controls.values()) {
+			if (control?.isLocked !== undefined) control.disconnect?.();
+		}
 		const camera = () => cm.activeCamera.camera as THREE.PerspectiveCamera;
 		const controls = () => cm.controls.get(cm.activeControlKey) ?? null;
 		this.grid = new FloorGrid();
@@ -431,6 +443,15 @@ export class SchematicViewer {
 
 	setPointerLock(enabled: boolean): void {
 		this.view?.setPointerLock(enabled);
+	}
+
+	/** Capture the mouse now (must run inside a click or key handler). */
+	lockPointer(): void {
+		this.view?.lockPointer();
+	}
+
+	setLookSensitivity(multiplier: number): void {
+		if (this.view) this.view.lookSensitivity = Math.max(0.05, multiplier);
 	}
 
 	get pointerLock(): boolean {

@@ -40,6 +40,8 @@ const ISO_DIR = new THREE.Vector3(0.7, 0.55, 0.7).normalize();
 const FLY_SPEED = 22;
 const PLAN_PAN_SPEED = 1.2;
 const LOOK_SENSITIVITY = 0.0022;
+// Chrome occasionally reports a whole-screen jump as one locked movement event
+const MAX_LOCKED_STEP = 300;
 const PITCH_LIMIT = Math.PI / 2 - 0.02;
 const EXPLORE_NEAR = 0.02;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -79,6 +81,7 @@ export class ViewController {
 	private lockLook = false;
 
 	public flySpeed = FLY_SPEED;
+	public lookSensitivity = 1;
 
 	constructor(private host: ViewControllerHost) {
 		window.addEventListener("keydown", this.onKeyDown);
@@ -132,6 +135,17 @@ export class ViewController {
 	}
 
 	/** In explore, a click captures the mouse like the game does; Esc releases it. */
+	/** Capture the mouse now (must run inside a click or key handler). */
+	lockPointer(): void {
+		const canvas = this.host.canvas as HTMLCanvasElement & {
+			requestPointerLock(options?: { unadjustedMovement?: boolean }): Promise<void> | void;
+		};
+		// raw input like the game; not every platform supports it
+		Promise.resolve(canvas.requestPointerLock({ unadjustedMovement: true })).catch(() =>
+			Promise.resolve(canvas.requestPointerLock()).catch(() => {})
+		);
+	}
+
 	setPointerLock(enabled: boolean): void {
 		this.lockLook = enabled;
 		if (!enabled && this.pointerLocked) document.exitPointerLock();
@@ -345,12 +359,9 @@ export class ViewController {
 	}
 
 	private look(dx: number, dy: number): void {
-		this.yaw -= dx * LOOK_SENSITIVITY;
-		this.pitch = THREE.MathUtils.clamp(
-			this.pitch - dy * LOOK_SENSITIVITY,
-			-PITCH_LIMIT,
-			PITCH_LIMIT
-		);
+		const k = LOOK_SENSITIVITY * this.lookSensitivity;
+		this.yaw -= dx * k;
+		this.pitch = THREE.MathUtils.clamp(this.pitch - dy * k, -PITCH_LIMIT, PITCH_LIMIT);
 		this.lookDirty = true;
 		this.host.invalidate();
 		this.syncContinuous();
@@ -360,6 +371,7 @@ export class ViewController {
 		return (
 			!!this.tween ||
 			!!this.looking ||
+			(this.mode === "explore" && this.pointerLocked) ||
 			(this.mode === "explore" &&
 				(this.pressed.size > 0 ||
 					this.velocity.lengthSq() > 0 ||
@@ -399,17 +411,17 @@ export class ViewController {
 
 	private onPointerDown = (e: PointerEvent) => {
 		if (this.mode !== "explore" || this.tween || this.looking) return;
-		if (this.lockLook && e.pointerType === "mouse" && !this.pointerLocked) {
-			// dragging still looks around if the browser refuses the lock
-			Promise.resolve(this.host.canvas.requestPointerLock()).catch(() => {});
-		}
+		if (this.pointerLocked) return;
+		// dragging still looks around if the browser refuses the lock
+		if (this.lockLook && e.pointerType === "mouse") this.lockPointer();
 		this.looking = { pointer: e.pointerId, x: e.clientX, y: e.clientY };
 		this.syncContinuous();
 	};
 
 	private onPointerMove = (e: PointerEvent) => {
 		if (this.mode === "explore" && this.pointerLocked) {
-			this.look(e.movementX, e.movementY);
+			if (Math.abs(e.movementX) < MAX_LOCKED_STEP && Math.abs(e.movementY) < MAX_LOCKED_STEP)
+				this.look(e.movementX, e.movementY);
 			return;
 		}
 		if (!this.looking || e.pointerId !== this.looking.pointer) return;
