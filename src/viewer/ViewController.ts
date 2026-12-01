@@ -21,7 +21,7 @@ interface CamState {
 interface Tween {
 	from: { position: THREE.Vector3; target: THREE.Vector3 };
 	to: CamState;
-	elapsed: number;
+	start: number;
 }
 
 export interface ViewControllerHost {
@@ -46,6 +46,8 @@ const PITCH_LIMIT = Math.PI / 2 - 0.02;
 const EXPLORE_NEAR = 0.02;
 const UP = new THREE.Vector3(0, 1, 0);
 const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft", "ShiftRight"]);
+let rawInputSupported = true;
+
 const PLAN_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -87,8 +89,11 @@ export class ViewController {
 		window.addEventListener("keydown", this.onKeyDown);
 		window.addEventListener("keyup", this.onKeyUp);
 		window.addEventListener("blur", this.onBlur);
+		host.canvas.addEventListener("pointerdown", this.finishTween, true);
+		host.canvas.addEventListener("wheel", this.finishTween, true);
 		host.canvas.addEventListener("pointerdown", this.onPointerDown);
 		window.addEventListener("pointermove", this.onPointerMove);
+		document.addEventListener("mousemove", this.onLockedMove);
 		window.addEventListener("pointerup", this.onPointerUp);
 		window.addEventListener("pointercancel", this.onPointerUp);
 		host.canvas.addEventListener("contextmenu", this.onContextMenu);
@@ -140,10 +145,13 @@ export class ViewController {
 		const canvas = this.host.canvas as HTMLCanvasElement & {
 			requestPointerLock(options?: { unadjustedMovement?: boolean }): Promise<void> | void;
 		};
-		// raw input like the game; not every platform supports it
-		Promise.resolve(canvas.requestPointerLock({ unadjustedMovement: true })).catch(() =>
-			Promise.resolve(canvas.requestPointerLock()).catch(() => {})
-		);
+		const plain = () => Promise.resolve(canvas.requestPointerLock()).catch(() => {});
+		if (!rawInputSupported) return void plain();
+		// raw input like the game; Linux and some other platforms reject it
+		Promise.resolve(canvas.requestPointerLock({ unadjustedMovement: true })).catch(() => {
+			rawInputSupported = false;
+			plain();
+		});
 	}
 
 	setPointerLock(enabled: boolean): void {
@@ -164,7 +172,7 @@ export class ViewController {
 
 	update(dt: number): void {
 		const step = Math.min(Math.max(dt, 0), 0.1);
-		if (this.tween) this.advanceTween(step);
+		if (this.tween) this.advanceTween();
 		else if (this.mode === "explore") this.updateFly(step);
 		else if (this.mode === "plan") this.updatePlanKeys(step);
 		this.syncContinuous();
@@ -175,8 +183,11 @@ export class ViewController {
 		window.removeEventListener("keydown", this.onKeyDown);
 		window.removeEventListener("keyup", this.onKeyUp);
 		window.removeEventListener("blur", this.onBlur);
+		this.host.canvas.removeEventListener("pointerdown", this.finishTween, true);
+		this.host.canvas.removeEventListener("wheel", this.finishTween, true);
 		this.host.canvas.removeEventListener("pointerdown", this.onPointerDown);
 		window.removeEventListener("pointermove", this.onPointerMove);
+		document.removeEventListener("mousemove", this.onLockedMove);
 		window.removeEventListener("pointerup", this.onPointerUp);
 		window.removeEventListener("pointercancel", this.onPointerUp);
 		this.host.canvas.removeEventListener("contextmenu", this.onContextMenu);
@@ -280,16 +291,16 @@ export class ViewController {
 				target: controls?.target.clone() ?? to.target.clone(),
 			},
 			to,
-			elapsed: 0,
+			start: performance.now(),
 		};
 		if (controls) controls.enabled = false;
 		this.syncContinuous();
 	}
 
-	private advanceTween(dt: number): void {
+	// wall-clock, so slow frames (big builds, weak GPUs) can't stretch the glide
+	private advanceTween(): void {
 		const tween = this.tween!;
-		tween.elapsed += dt;
-		const t = Math.min(tween.elapsed / TWEEN_SECONDS, 1);
+		const t = Math.min((performance.now() - tween.start) / (TWEEN_SECONDS * 1000), 1);
 		const k = ease(t);
 		const camera = this.host.camera();
 		const controls = this.host.controls();
@@ -409,6 +420,16 @@ export class ViewController {
 		this.looking = null;
 	};
 
+	// The orbit rig is paused while gliding; grabbing the view lands the glide first
+	// (capture phase, ahead of OrbitControls) so the same drag or scroll still counts.
+	private finishTween = () => {
+		const tween = this.tween;
+		if (!tween) return;
+		this.tween = null;
+		this.apply(tween.to);
+		this.applyBindings();
+	};
+
 	private onPointerDown = (e: PointerEvent) => {
 		if (this.mode !== "explore" || this.tween || this.looking) return;
 		if (this.pointerLocked) return;
@@ -419,16 +440,19 @@ export class ViewController {
 	};
 
 	private onPointerMove = (e: PointerEvent) => {
-		if (this.mode === "explore" && this.pointerLocked) {
-			if (Math.abs(e.movementX) < MAX_LOCKED_STEP && Math.abs(e.movementY) < MAX_LOCKED_STEP)
-				this.look(e.movementX, e.movementY);
-			return;
-		}
+		if (this.pointerLocked) return;
 		if (!this.looking || e.pointerId !== this.looking.pointer) return;
 		const scale = e.pointerType === "touch" ? 1.6 : 1;
 		this.look((e.clientX - this.looking.x) * scale, (e.clientY - this.looking.y) * scale);
 		this.looking.x = e.clientX;
 		this.looking.y = e.clientY;
+	};
+
+	// mousemove is what three's PointerLockControls reads locked deltas from
+	private onLockedMove = (e: MouseEvent) => {
+		if (this.mode !== "explore" || !this.pointerLocked) return;
+		if (Math.abs(e.movementX) < MAX_LOCKED_STEP && Math.abs(e.movementY) < MAX_LOCKED_STEP)
+			this.look(e.movementX, e.movementY);
 	};
 
 	private onPointerUp = (e: PointerEvent) => {
