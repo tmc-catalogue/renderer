@@ -1,8 +1,5 @@
-// FloorGrid.ts
-// Infinite-looking ground grid under the build (shulkr-style): one large plane whose
-// fragment shader draws anti-aliased minor/major lines with a level of detail picked
-// from screen-space derivatives, so line density stays constant as you zoom, and a
-// radial fade so the plane never shows an edge.
+// shulkr-style ground grid: line density follows screen-space derivatives so it stays
+// constant while zooming, and a radial fade hides the plane's edge.
 import * as THREE from "three";
 
 const SIZE = 8000;

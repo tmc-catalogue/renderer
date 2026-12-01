@@ -17,6 +17,13 @@ export type { ViewMode };
 export type ViewerMode = "auto" | "gpu" | "cpu";
 export type ViewerControls = "orbit" | "shulkr" | "fps";
 
+export interface ViewerStatus {
+	phase: string;
+	message?: string;
+	/** 0..1 within the phase, when it can be measured. */
+	progress?: number;
+}
+
 export interface SchematicViewerOptions {
 	/** Build mode. "auto" (default): gpu-pull on WebGPU, batched CPU otherwise. */
 	mode?: ViewerMode;
@@ -26,7 +33,7 @@ export interface SchematicViewerOptions {
 	vanillaPackUrl?: string;
 	/** Scene background color (default 0x0f1117). */
 	background?: string | number;
-	onStatus?: (status: { phase: string; message?: string }) => void;
+	onStatus?: (status: ViewerStatus) => void;
 	onError?: (error: unknown) => void;
 	/** Passthrough of renderer options (see SchematicRendererOptions). */
 	rendererOptions?: Record<string, unknown>;
@@ -41,7 +48,6 @@ export interface MaterialCount {
 }
 
 export interface PickedBlock {
-	/** Position inside the schematic. */
 	position: { x: number; y: number; z: number };
 	id: string;
 	properties: Record<string, string>;
@@ -52,11 +58,17 @@ export interface PickedBlock {
 
 export interface SchematicInfo {
 	name: string;
-	/** Tight size of the placed blocks (width, height, length). */
+	/** Size of the placed blocks (width, height, length). */
 	size: [number, number, number];
 	blockCount: number;
 	uniqueBlocks: number;
 	regions: string[];
+}
+
+/** Layer view: everything up to `top`, or only `top` when `single`. */
+export interface LayerView {
+	top: number;
+	single?: boolean;
 }
 
 export type SchematicFormat = "litematic" | "schem" | "mcstructure";
@@ -68,6 +80,8 @@ const EXPORTERS: Record<SchematicFormat, { method: string; extension: string }> 
 };
 
 const hasWebGPU = (): boolean => typeof navigator !== "undefined" && "gpu" in navigator;
+
+const isAir = (id: string | undefined) => !id || /:(cave_|void_)?air$/.test(id);
 
 export class SchematicViewer {
 	private renderer: SchematicRenderer | null = null;
@@ -81,6 +95,11 @@ export class SchematicViewer {
 	private view: ViewController | null = null;
 	private materialCache: MaterialCount[] | null = null;
 	private highlight: THREE.LineSegments | null = null;
+	private source: any = null;
+	private slice: any = null;
+	private layers: LayerView | null = null;
+	private layerGen = 0;
+	private layerChain: Promise<void> = Promise.resolve();
 
 	constructor(
 		private container: HTMLElement,
@@ -174,8 +193,7 @@ export class SchematicViewer {
 			renderer.sceneManager.scene.background = new THREE.Color(this.options.background as any);
 		}
 		this.setupNavigation(renderer);
-		// the canvas only follows window resizes on its own; panels, dialogs and
-		// orientation changes resize the container without one
+		// the renderer itself only follows window resizes
 		this.ro = new ResizeObserver(() => {
 			const r = this.renderer as any;
 			if (!this.container.clientWidth || !this.container.clientHeight) return;
@@ -187,7 +205,6 @@ export class SchematicViewer {
 		return this;
 	}
 
-	/** Resolves once packs are restored and the renderer can build. */
 	async ready(): Promise<void> {
 		await this.init();
 		const r = this.renderer as any;
@@ -199,10 +216,8 @@ export class SchematicViewer {
 
 	/**
 	 * Install a resource pack above every other pack, once. Packs persist in IndexedDB,
-	 * so later visits only re-enable / re-rank the stored copy (and prune duplicates
-	 * older builds stacked up). Lower priority wins; an unset one lands under vanilla.
-	 * Call before load() so the first build already uses it (a pack change after a
-	 * build re-meshes everything).
+	 * so later visits only re-enable or re-rank the stored copy. Call before load(): a
+	 * pack change after a build re-meshes everything.
 	 */
 	async ensureTopPack(url: string, name: string): Promise<void> {
 		await this.ready();
@@ -210,6 +225,7 @@ export class SchematicViewer {
 		const all: { id: string; sourceUrl?: string; priority: number; enabled: boolean }[] =
 			packs.getAllPacks();
 		const [pack, ...extra] = all.filter((p) => p.sourceUrl === url);
+		// lower priority wins
 		const top = Math.min(0, ...all.filter((p) => p.sourceUrl !== url).map((p) => p.priority)) - 1;
 		packs.beginPackBatchUpdate();
 		try {
@@ -243,56 +259,86 @@ export class SchematicViewer {
 		return run;
 	}
 
+	private async download(url: string): Promise<ArrayBuffer> {
+		const res = await fetch(url);
+		if (!res.ok) throw new Error(`fetch failed: ${res.status} ${url}`);
+		const total = Number(res.headers.get("content-length")) || 0;
+		if (!res.body || !total) return res.arrayBuffer();
+		const reader = res.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let size = 0;
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			chunks.push(value);
+			size += value.length;
+			// content-length is the compressed size when the response is gzipped
+			this.options.onStatus?.({ phase: "fetching", progress: Math.min(size / total, 1) });
+		}
+		const out = new Uint8Array(size);
+		let offset = 0;
+		for (const chunk of chunks) {
+			out.set(chunk, offset);
+			offset += chunk.length;
+		}
+		return out.buffer;
+	}
+
 	private async doLoad(url: string, name?: string): Promise<void> {
 		if (!this.renderer) await this.init();
 		this.currentUrl = url;
 		const displayName =
 			name || new URL(url, location.href).pathname.split("/").pop() || "schematic";
+		const r = this.renderer as any;
+		const onBuild = ({ progress }: { progress: number }) =>
+			this.options.onStatus?.({ phase: "building", progress });
 		try {
-			this.options.onStatus?.({ phase: "fetching", message: displayName });
-			const res = await fetch(url);
-			if (!res.ok) throw new Error(`fetch failed: ${res.status} ${url}`);
-			let buffer = await res.arrayBuffer();
-			this.options.onStatus?.({ phase: "building", message: `${this.mode}` });
+			this.options.onStatus?.({ phase: "fetching", message: displayName, progress: 0 });
+			const buffer = await this.download(url);
+			this.options.onStatus?.({ phase: "building", message: this.mode, progress: 0 });
 			// the constructor's async initialize() may still be mid-flight regardless of
 			// the onRendererInitialized callback timing — wait for the manager to exist
-			const r = this.renderer as any;
 			for (let i = 0; i < 120 && !(r && r.schematicManager); i++) {
 				await new Promise((res) => setTimeout(res, 500));
 			}
 			if (!r || !r.schematicManager) {
 				throw new Error("renderer initialization did not complete (schematicManager missing)");
 			}
+			this.layerGen++;
+			this.layers = null;
+			this.slice = null;
+			this.source = null;
+			r.eventEmitter.on("buildProgress", onBuild);
 			// NOTE: do NOT removeAllSchematics here — loadSchematics replaces the
 			// current schematic itself in singleSchematicMode; a second, racing remove
 			// disposed the in-flight build and the next render came up black
 			await r.schematicManager.loadSchematics({
 				[displayName]: () => Promise.resolve(buffer),
 			});
-			// reframe on the replaced build (single mode swaps the schematic out; the
-			// old framing leaves a tiny build as an invisible speck) + force a present
-			// loadSchematics resolves before the (async) mesh build lands; framing an
-			// empty scene and dropping the loader early read as a blank viewer
-			await this.schematic?.whenMeshesReady?.();
+			this.source = r.schematicManager.getAllSchematics()[0] ?? null;
+			// loadSchematics resolves before the mesh build lands
+			await this.source?.whenMeshesReady?.();
 			this.materialCache = null;
 			this.highlightBlock(null);
 			this.fitGrid();
 			try {
 				if (this.view) this.view.frame();
-				else (r as any).cameraManager?.focusOnSchematics({ animationDuration: 0 });
+				else r.cameraManager?.focusOnSchematics({ animationDuration: 0 });
 			} catch {
 				/* framing optional */
 			}
 			try {
-				(r as any).renderManager?.render();
+				r.renderManager?.render();
 			} catch {
 				/* */
 			}
-			this.options.onStatus?.({ phase: "done", message: displayName });
+			this.options.onStatus?.({ phase: "done", message: displayName, progress: 1 });
 		} catch (err) {
 			this.options.onError?.(err);
 			this.options.onStatus?.({ phase: "error", message: String(err) });
 			throw err;
+		} finally {
+			r?.eventEmitter?.off("buildProgress", onBuild);
 		}
 	}
 
@@ -320,7 +366,7 @@ export class SchematicViewer {
 			canvas: this.canvas!,
 			camera,
 			controls,
-			bounds: () => this.worldBounds(),
+			bounds: () => this.worldBounds(true),
 			invalidate: () => renderer.invalidate(),
 			setContinuous: (reason, active) => renderer.setContinuous(reason, active),
 			setGlideEnabled: (enabled) => cm.shulkrControls?.setEnabled(enabled),
@@ -333,24 +379,30 @@ export class SchematicViewer {
 		});
 	}
 
-	/** The loaded schematic (single-schematic mode keeps exactly one). */
 	private get schematic(): any {
-		const manager = (this.renderer as any)?.schematicManager;
-		return manager?.getAllSchematics?.()[0] ?? null;
+		return this.source ?? (this.renderer as any)?.schematicManager?.getAllSchematics?.()[0] ?? null;
 	}
 
-	/** World-space box around the placed blocks. */
-	private worldBounds(): THREE.Box3 | null {
+	private visibleY(): [number, number] {
+		const range = this.layerRange;
+		if (!range) return [-Infinity, Infinity];
+		if (!this.layers) return [range.min, range.max];
+		const top = Math.min(Math.max(this.layers.top, range.min), range.max);
+		return [this.layers.single ? top : range.min, top];
+	}
+
+	private worldBounds(visibleOnly = false): THREE.Box3 | null {
 		const schematic = this.schematic;
 		if (!schematic) return null;
 		const min = schematic.getTightBoundsMin?.();
 		const max = schematic.getTightBoundsMax?.();
 		if (!min || !max) return null;
+		const [low, high] = visibleOnly ? this.visibleY() : [min[1], max[1]];
 		const origin = schematic.group.position as THREE.Vector3;
 		// block (x, y, z) is centred on origin + (x, y, z)
 		return new THREE.Box3(
-			new THREE.Vector3(min[0], min[1], min[2]).add(origin).subScalar(0.5),
-			new THREE.Vector3(max[0], max[1], max[2]).add(origin).addScalar(0.5)
+			new THREE.Vector3(min[0], Math.max(min[1], low), min[2]).add(origin).subScalar(0.5),
+			new THREE.Vector3(max[0], Math.min(max[1], high), max[2]).add(origin).addScalar(0.5)
 		);
 	}
 
@@ -361,13 +413,10 @@ export class SchematicViewer {
 		this.grid.setExtent(box.getSize(new THREE.Vector3()).length() / 2);
 	}
 
-	// ── navigation ──────────────────────────────────────────────────────────
-
 	get viewMode(): ViewMode {
 		return this.view?.viewMode ?? "orbit";
 	}
 
-	/** Glide to orbit (3/4 view), plan (top-down) or explore (free flight). */
 	setViewMode(mode: ViewMode): void {
 		this.view?.setViewMode(mode);
 	}
@@ -376,12 +425,18 @@ export class SchematicViewer {
 		return this.view?.onModeChange(listener) ?? (() => {});
 	}
 
-	/** Re-frame the build from the default angle. */
 	resetView(): void {
 		this.view?.frame();
 	}
 
-	/** Touch joystick input for explore mode, each axis in -1..1. */
+	setPointerLock(enabled: boolean): void {
+		this.view?.setPointerLock(enabled);
+	}
+
+	get pointerLock(): boolean {
+		return this.view?.pointerLock ?? false;
+	}
+
 	flyMove(forward: number, strafe: number): void {
 		this.view?.flyMove(forward, strafe);
 	}
@@ -403,15 +458,74 @@ export class SchematicViewer {
 		return this.grid?.visible ?? false;
 	}
 
-	// ── schematic data ──────────────────────────────────────────────────────
+	get layerRange(): { min: number; max: number } | null {
+		const schematic = this.schematic;
+		const min = schematic?.getTightBoundsMin?.();
+		const max = schematic?.getTightBoundsMax?.();
+		return min && max ? { min: min[1], max: max[1] } : null;
+	}
+
+	get layerView(): LayerView | null {
+		return this.layers;
+	}
+
+	/**
+	 * Show the build layer by layer (null shows everything). The visible layers are
+	 * meshed as their own schematic so cut faces get real tops; rapid calls collapse to
+	 * the latest one.
+	 */
+	setLayerView(view: LayerView | null): Promise<void> {
+		this.layers = view && { ...view };
+		const gen = ++this.layerGen;
+		const run = this.layerChain
+			.catch(() => {})
+			.then(() => (gen === this.layerGen ? this.applyLayers(gen) : undefined));
+		this.layerChain = run;
+		return run;
+	}
+
+	private async applyLayers(gen: number): Promise<void> {
+		const r = this.renderer as any;
+		const source = this.source;
+		if (!r || !source) return;
+		const previous = this.slice;
+		const range = this.layerRange;
+		let next: any = null;
+		const everything =
+			!this.layers || !range || (!this.layers.single && this.layers.top >= range.max);
+		if (!everything) {
+			const wrapper = source.schematicWrapper;
+			const min = wrapper.get_tight_bounds_min();
+			const max = wrapper.get_tight_bounds_max();
+			const [bottom, top] = this.visibleY();
+			const sub = new wrapper.constructor();
+			sub.copy_region(wrapper, min[0], bottom, min[2], max[0], top, max[2], 0, 0, 0, []);
+			next = new source.constructor(r, `${source.name} [layers ${gen}]`, sub, {});
+			// a copy left at its original coordinates meshed empty when the slice sat
+			// away from the origin; copy it to 0,0,0 and shift it back into place
+			next.setPosition(
+				source.group.position.clone().add(new THREE.Vector3(min[0], bottom, min[2]))
+			);
+			r.schematicManager.addSchematic(next);
+			await next.whenMeshesReady();
+			if (gen !== this.layerGen || this.source !== source) {
+				await r.schematicManager.removeSchematic(next.id);
+				return;
+			}
+		}
+		this.slice = next;
+		source.group.visible = !next;
+		if (previous) await r.schematicManager.removeSchematic(previous.id);
+		this.highlightBlock(null);
+		r.invalidate();
+	}
 
 	/** Block counts of the loaded schematic, most common first (air excluded). */
 	getMaterials(): MaterialCount[] {
 		if (this.materialCache) return this.materialCache;
 		const wrapper = this.schematic?.schematicWrapper;
 		if (!wrapper) return [];
-		// blocks() builds an object per block (80s+ and gigabytes on a 1M-block build);
-		// indices into the palette are a few hundred ms
+		// blocks() allocates an object per block (minutes on a 1M-block build)
 		const palette: { name: string }[] = wrapper.get_palette();
 		const perIndex = new Map<number, number>();
 		for (const entry of wrapper.blocks_indices() as number[][]) {
@@ -420,7 +534,7 @@ export class SchematicViewer {
 		const counts = new Map<string, number>();
 		for (const [index, count] of perIndex) {
 			const id = palette[index]?.name;
-			if (!id || /:(cave_|void_)?air$/.test(id)) continue;
+			if (isAir(id)) continue;
 			counts.set(id, (counts.get(id) ?? 0) + count);
 		}
 		this.materialCache = [...counts]
@@ -444,9 +558,8 @@ export class SchematicViewer {
 	}
 
 	/**
-	 * The block under a viewport point (client coordinates), found by stepping the
-	 * view ray through the block grid. Works for every build mode, including the
-	 * GPU path whose geometry three.js cannot raycast.
+	 * The block under a viewport point (client coordinates). Steps the view ray through
+	 * the block grid, because the GPU path's geometry can't be raycast by three.js.
 	 */
 	pickBlock(clientX: number, clientY: number): PickedBlock | null {
 		const schematic = this.schematic;
@@ -459,7 +572,7 @@ export class SchematicViewer {
 		);
 		const raycaster = new THREE.Raycaster();
 		raycaster.setFromCamera(ndc, cm.activeCamera.camera);
-		const box = this.worldBounds();
+		const box = this.worldBounds(true);
 		if (!box) return null;
 		const ray = raycaster.ray;
 		const entry = box.containsPoint(ray.origin)
@@ -467,7 +580,6 @@ export class SchematicViewer {
 			: ray.intersectBox(box, new THREE.Vector3());
 		if (!entry) return null;
 
-		// local block space: block (x, y, z) spans [x - 0.5, x + 0.5]
 		const origin = (schematic.group.position as THREE.Vector3).clone().subScalar(0.5);
 		const p = entry.clone().sub(origin).addScaledVector(ray.direction, 1e-4);
 		const cell = new THREE.Vector3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
@@ -481,12 +593,12 @@ export class SchematicViewer {
 			next(p.z, cell.z, dir.z) * delta.z
 		);
 		const wrapper = schematic.schematicWrapper;
+		const [low, high] = this.visibleY();
 		const size = box.getSize(new THREE.Vector3()).length() + 2;
 		for (let i = 0; i < size * 3; i++) {
-			const state: string | undefined = wrapper.get_block_string(cell.x, cell.y, cell.z);
-			const id = state?.split("[")[0];
-			if (id && !id.endsWith(":air") && !id.endsWith("cave_air") && !id.endsWith("void_air")) {
-				return this.describeBlock(wrapper, cell, state!);
+			if (cell.y >= low && cell.y <= high) {
+				const state: string | undefined = wrapper.get_block_string(cell.x, cell.y, cell.z);
+				if (!isAir(state?.split("[")[0])) return this.describeBlock(wrapper, cell, state!);
 			}
 			if (tMax.x < tMax.y && tMax.x < tMax.z) {
 				cell.x += step.x;
@@ -524,7 +636,6 @@ export class SchematicViewer {
 		};
 	}
 
-	/** Outline one block (schematic coordinates), or clear the outline with null. */
 	highlightBlock(position: { x: number; y: number; z: number } | null): void {
 		const renderer = this.renderer as any;
 		const schematic = this.schematic;
@@ -548,7 +659,6 @@ export class SchematicViewer {
 		renderer.invalidate();
 	}
 
-	/** Re-encode the loaded schematic in another format. */
 	exportAs(format: SchematicFormat): { blob: Blob; filename: string } {
 		const schematic = this.schematic;
 		if (!schematic) throw new Error("no schematic loaded");

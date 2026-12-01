@@ -1,11 +1,8 @@
-// ViewController.ts
 // shulkr-style camera modes over the renderer's damped OrbitControls:
-//   orbit   — left drag rotates, right drag pans, wheel zooms to the cursor; one
-//             finger rotates, two fingers pinch-zoom and pan
-//   plan    — top-down; every drag pans, WASD pans, rotation locked
-//   explore — free flight: drag to look, WASD to move, Space/Shift up/down;
-//             touch UIs drive it through flyMove/flyVertical
-// Switching modes glides the camera there (each mode remembers where you left it).
+//   orbit   — left drag rotates, right drag pans, wheel zooms to the cursor
+//   plan    — top-down; every drag pans, WASD pans
+//   explore — free flight: drag (or pointer lock) to look, WASD + Space/Shift to move
+// Switching modes glides the camera there; each mode remembers where you left it.
 import * as THREE from "three";
 import { MOUSE, TOUCH } from "three";
 import type { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -31,11 +28,10 @@ export interface ViewControllerHost {
 	canvas: HTMLCanvasElement;
 	camera: () => THREE.PerspectiveCamera;
 	controls: () => OrbitControls | null;
-	/** World-space box around the build, or null before anything loads. */
 	bounds: () => THREE.Box3 | null;
 	invalidate: () => void;
 	setContinuous: (reason: string, active: boolean) => void;
-	/** The renderer's built-in WASD glide; only orbit mode leaves the keys to it. */
+	/** The renderer's own WASD glide, which would double up with plan and explore keys. */
 	setGlideEnabled: (enabled: boolean) => void;
 }
 
@@ -48,6 +44,7 @@ const PITCH_LIMIT = Math.PI / 2 - 0.02;
 const EXPLORE_NEAR = 0.02;
 const UP = new THREE.Vector3(0, 1, 0);
 const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft", "ShiftRight"]);
+const PLAN_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
@@ -79,6 +76,7 @@ export class ViewController {
 	private touchVertical = 0;
 	private looking: { pointer: number; x: number; y: number } | null = null;
 	private lookDirty = false;
+	private lockLook = false;
 
 	public flySpeed = FLY_SPEED;
 
@@ -98,23 +96,33 @@ export class ViewController {
 		return this.mode;
 	}
 
+	get pointerLock(): boolean {
+		return this.lockLook;
+	}
+
+	get pointerLocked(): boolean {
+		return document.pointerLockElement === this.host.canvas;
+	}
+
 	onModeChange(listener: (mode: ViewMode) => void): () => void {
 		this.listeners.add(listener);
 		return () => this.listeners.delete(listener);
 	}
 
-	/** Snap to the default three-quarter view of the build (used after loading). */
 	frame(): void {
 		this.saved.clear();
 		this.tween = null;
 		if (this.mode !== "orbit") this.switchTo("orbit");
 		const iso = this.isoFrame();
 		if (iso) this.apply(iso);
+		this.applyBindings();
 	}
 
 	setViewMode(mode: ViewMode): void {
 		if (mode === this.mode) return;
-		this.saved.set(this.mode, this.capture());
+		// mid-glide the camera is somewhere in between; remember where it was headed
+		this.saved.set(this.mode, this.tween ? this.tween.to : this.capture());
+		this.tween = null;
 		const destination =
 			mode === "explore"
 				? null
@@ -123,7 +131,12 @@ export class ViewController {
 		if (destination) this.startTween(destination);
 	}
 
-	/** Touch joystick input for explore mode, each axis in -1..1. */
+	/** In explore, a click captures the mouse like the game does; Esc releases it. */
+	setPointerLock(enabled: boolean): void {
+		this.lockLook = enabled;
+		if (!enabled && this.pointerLocked) document.exitPointerLock();
+	}
+
 	flyMove(forward: number, strafe: number): void {
 		this.touchForward = forward;
 		this.touchStrafe = strafe;
@@ -135,7 +148,6 @@ export class ViewController {
 		this.syncContinuous();
 	}
 
-	/** Called every frame after the orbit controls have updated. */
 	update(dt: number): void {
 		const step = Math.min(Math.max(dt, 0), 0.1);
 		if (this.tween) this.advanceTween(step);
@@ -145,6 +157,7 @@ export class ViewController {
 	}
 
 	dispose(): void {
+		if (this.pointerLocked) document.exitPointerLock();
 		window.removeEventListener("keydown", this.onKeyDown);
 		window.removeEventListener("keyup", this.onKeyUp);
 		window.removeEventListener("blur", this.onBlur);
@@ -158,6 +171,7 @@ export class ViewController {
 	}
 
 	private switchTo(mode: ViewMode): void {
+		if (this.mode === "explore" && this.pointerLocked) document.exitPointerLock();
 		this.mode = mode;
 		this.pressed.clear();
 		this.looking = null;
@@ -192,13 +206,17 @@ export class ViewController {
 		const controls = this.host.controls();
 		const forward = new THREE.Vector3();
 		camera.getWorldDirection(forward);
-		this.pitch = Math.asin(THREE.MathUtils.clamp(forward.y, -1, 1));
+		// straight down (from plan) leaves no horizon to steer by
+		this.pitch = THREE.MathUtils.clamp(
+			Math.asin(THREE.MathUtils.clamp(forward.y, -1, 1)),
+			-PITCH_LIMIT,
+			PITCH_LIMIT
+		);
 		this.yaw = Math.atan2(forward.x, forward.z);
 		this.flyPos.copy(camera.position);
 		camera.near = Math.min(camera.near, EXPLORE_NEAR);
 		camera.updateProjectionMatrix();
-		// the orbit rig still updates every frame; with the target one block ahead it must
-		// not clamp the distance or it would drag the camera
+		// the orbit rig still updates each frame with its target one block ahead
 		if (controls) {
 			controls.minDistance = 0;
 			controls.maxDistance = Infinity;
@@ -239,7 +257,6 @@ export class ViewController {
 	private startTween(to: CamState): void {
 		const camera = this.host.camera();
 		const controls = this.host.controls();
-		// widen the clip range up front so nothing pops while gliding
 		camera.near = Math.min(camera.near, to.near);
 		camera.far = Math.max(camera.far, to.far);
 		camera.updateProjectionMatrix();
@@ -288,7 +305,6 @@ export class ViewController {
 		dir.y += this.touchVertical;
 		if (dir.lengthSq() > 1) dir.normalize();
 
-		// short exponential ease so starts and stops glide instead of snapping
 		const k = 1 - Math.pow(0.0001, dt);
 		this.velocity.lerp(dir.multiplyScalar(this.flySpeed), k);
 		const moving = this.velocity.lengthSq() > 1e-4;
@@ -300,7 +316,6 @@ export class ViewController {
 		camera.position.copy(this.flyPos);
 		const target = this.flyPos.clone().add(forward);
 		camera.lookAt(target);
-		// keep the orbit target just ahead so leaving explore orbits around where you look
 		this.host.controls()?.target.copy(target);
 		this.lookDirty = false;
 		this.host.invalidate();
@@ -362,11 +377,8 @@ export class ViewController {
 	private isOurKey(e: KeyboardEvent): boolean {
 		if (this.mode === "orbit" || isTextInput(e.target) || e.ctrlKey || e.metaKey || e.altKey)
 			return false;
-		// only while the viewer is on screen
 		if (!this.host.canvas.isConnected || !this.host.canvas.offsetParent) return false;
-		return this.mode === "explore"
-			? MOVE_KEYS.has(e.code)
-			: ["KeyW", "KeyA", "KeyS", "KeyD"].includes(e.code);
+		return (this.mode === "explore" ? MOVE_KEYS : PLAN_KEYS).has(e.code);
 	}
 
 	private onKeyDown = (e: KeyboardEvent) => {
@@ -386,16 +398,21 @@ export class ViewController {
 	};
 
 	private onPointerDown = (e: PointerEvent) => {
-		if (this.mode !== "explore" || this.tween) return;
-		// touch: the first finger looks; extra fingers are ignored
-		if (this.looking) return;
+		if (this.mode !== "explore" || this.tween || this.looking) return;
+		if (this.lockLook && e.pointerType === "mouse" && !this.pointerLocked) {
+			// dragging still looks around if the browser refuses the lock
+			Promise.resolve(this.host.canvas.requestPointerLock()).catch(() => {});
+		}
 		this.looking = { pointer: e.pointerId, x: e.clientX, y: e.clientY };
 		this.syncContinuous();
 	};
 
 	private onPointerMove = (e: PointerEvent) => {
+		if (this.mode === "explore" && this.pointerLocked) {
+			this.look(e.movementX, e.movementY);
+			return;
+		}
 		if (!this.looking || e.pointerId !== this.looking.pointer) return;
-		// touch look is sluggish at mouse sensitivity
 		const scale = e.pointerType === "touch" ? 1.6 : 1;
 		this.look((e.clientX - this.looking.x) * scale, (e.clientY - this.looking.y) * scale);
 		this.looking.x = e.clientX;
@@ -443,7 +460,7 @@ export class ViewController {
 			size.y / 2;
 		const target = new THREE.Vector3(center.x, box.max.y, center.z);
 		return {
-			// a hair of z offset keeps "north" up instead of an arbitrary spin at the pole
+			// the small z offset keeps north up instead of spinning at the pole
 			position: target.clone().add(new THREE.Vector3(0, height, 1e-3)),
 			target,
 			near: Math.max(0.05, height * 0.02),
