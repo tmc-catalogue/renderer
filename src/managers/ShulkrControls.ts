@@ -73,6 +73,7 @@ export class ShulkrControls extends EventEmitter {
 		}
 		if (e.code === "Space") e.preventDefault(); // keep the page from scrolling
 		this.keys.add(e.code);
+		this.emit("wake");
 	};
 
 	private onKeyUp = (e: KeyboardEvent) => {

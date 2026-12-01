@@ -602,7 +602,9 @@ export class CameraManager extends EventEmitter {
 			// OrbitControls damping is per-call, not per-second: it settles 2.4x faster at
 			// 144Hz than 60Hz. Normalize to a 60Hz reference so the feel is framerate-
 			// independent (advice from the Opus smoothness review, 2026-10-19).
-			if (controls.enableDamping && controls.dampingFactor) {
+			// A zero-dt tick used to set the factor to 0, and the old `&& dampingFactor`
+			// guard then never recomputed it: orbit froze until reload.
+			if (controls.enableDamping && deltaTime > 0) {
 				// honor the control's CONFIGURED base (viewer sets .12; presets .08/.1)
 				// — the hardcoded 0.08 silently overrode every caller. Clamp dt so a
 				// sparse on-demand tick (600ms gap) doesn't apply a whole glide's decay
@@ -637,6 +639,8 @@ export class CameraManager extends EventEmitter {
 			options
 		);
 		this.shulkrControls.attach();
+		// keys don't otherwise wake an idle on-demand render loop
+		this.shulkrControls.on("wake", () => this.schematicRenderer.invalidate());
 		this.shulkrControls.setEnabled(true);
 		this.shulkrControls.on("move", () => {
 			this.emit("cameraMove", {
