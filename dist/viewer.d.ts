@@ -105,6 +105,9 @@ export declare class SchematicViewer {
     onViewModeChange(listener: (mode: ViewMode) => void): () => void;
     resetView(): void;
     setPointerLock(enabled: boolean): void;
+    /** Capture the mouse now (must run inside a click or key handler). */
+    lockPointer(): void;
+    setLookSensitivity(multiplier: number): void;
     get pointerLock(): boolean;
     flyMove(forward: number, strafe: number): void;
     flyVertical(vertical: number): void;

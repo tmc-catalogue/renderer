@@ -29,6 +29,7 @@ export declare class ViewController {
     private lookDirty;
     private lockLook;
     flySpeed: number;
+    lookSensitivity: number;
     constructor(host: ViewControllerHost);
     get viewMode(): ViewMode;
     get pointerLock(): boolean;
@@ -37,6 +38,8 @@ export declare class ViewController {
     frame(): void;
     setViewMode(mode: ViewMode): void;
     /** In explore, a click captures the mouse like the game does; Esc releases it. */
+    /** Capture the mouse now (must run inside a click or key handler). */
+    lockPointer(): void;
     setPointerLock(enabled: boolean): void;
     flyMove(forward: number, strafe: number): void;
     flyVertical(vertical: number): void;
