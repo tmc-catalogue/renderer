@@ -63,7 +63,7 @@ export class AssetLoader {
 	// layout rules, liquid frame harvests) — the pack hash alone can't see code
 	// generations, so stale atlases served across upgrades (the "yellow water"
 	// class of bug: new code sampling an old-layout cache)
-	private static readonly ATLAS_FORMAT_VERSION = 4;
+	private static readonly ATLAS_FORMAT_VERSION = 5;
 	private resourcePackHash: string = "";
 	private cacheEnabled: boolean = true;
 
@@ -1599,12 +1599,14 @@ export class AssetLoader {
 
 		// Build atlas using the AtlasBuilder with caching
 		const atlasBuilder = new AtlasBuilder(2048, 1);
-		// Atlas caching DISABLED: the builder cache, pack-blob cache, and mesh cache
-		// invalidate at different moments, so a cached atlas can pair with geometry
-		// whose UVs were baked for a different layout (black tiles / flip-flopping
-		// chests+dust). A cold atlas build is ~2s once per session — cheap for coherence.
+		// Keyed by the exact pack stack. Geometry is never persisted, so a stored atlas
+		// always meets meshes built from its own UV map.
+		const cacheKey =
+			this.cacheEnabled && this.resourcePackHash
+				? `${this.resourcePackHash}:fmt${AssetLoader.ATLAS_FORMAT_VERSION}`
+				: undefined;
 		const { atlas, uvMap, packingEfficiency } = await atlasBuilder
-			.buildAtlas(textures)
+			.buildAtlas(textures, cacheKey)
 			.finally(() => {
 				for (const { image } of textures) image.close?.();
 			});
