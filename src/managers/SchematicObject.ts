@@ -799,8 +799,12 @@ export class SchematicObject extends EventEmitter {
 		totalChunks?: number,
 		completedChunks?: number
 	) {
-		// Only show progress if enabled and UI manager exists
-		if (this.schematicRenderer.options.enableProgressBar && this.schematicRenderer.uiManager) {
+		this.schematicRenderer.eventEmitter?.emit("buildProgress", {
+			schematicId: this.id,
+			progress: Math.min(Math.max(progress, 0), 1),
+			message,
+		});
+		if (this.schematicRenderer.options?.enableProgressBar && this.schematicRenderer.uiManager) {
 			// Format detailed progress message if chunks are provided
 			let progressMessage = message;
 			if (totalChunks !== undefined && completedChunks !== undefined) {
@@ -1662,10 +1666,12 @@ export class SchematicObject extends EventEmitter {
 		schematicObject: any
 	): Promise<{ meshes: any[]; chunkMap: Map<string, any[]> }> {
 		// reuse the GPU path's extraction up to the build, then swap the builder call
+		this.reportBuildProgress("Reading blocks...", 0.1);
 		const gpuResult = await this.extractGpuGrid(schematicObject, true);
 		const { builder, paletteData, materials, grid, sx, sy, sz } = gpuResult;
 		const { withoutFluidGeometry } = await import("../meshing/FluidGeometry");
 		let entityCells = gpuResult.entityCells;
+		this.reportBuildProgress("Meshing on the GPU...", 0.4);
 		const { meshes } = await builder.buildRecordMeshes(
 			grid,
 			sx,
@@ -1674,6 +1680,7 @@ export class SchematicObject extends EventEmitter {
 			withoutFluidGeometry(paletteData),
 			() => materials
 		);
+		this.reportBuildProgress("Building fluids and entities...", 0.8);
 		meshes.push(...(await this.buildFluidSurface(schematicObject)));
 		// ===== entity fallback — astra-written bake normalization (no runtime matrices) =====
 		// 1) bake every GLTF part's transform into cloned geometry
@@ -2224,22 +2231,19 @@ export class SchematicObject extends EventEmitter {
 			processedCount
 		);
 
-		// Add meshes progressively to avoid GPU upload freeze
-		// Each mesh addition triggers GPU buffer upload, so we spread them out
-		const MESHES_PER_FRAME = 2; // Add 2 meshes per frame
-		for (let i = 0; i < batchedMeshes.length; i += MESHES_PER_FRAME) {
-			const batch = batchedMeshes.slice(i, i + MESHES_PER_FRAME);
-			for (const mesh of batch) {
-				this.group.add(mesh);
-			}
-
-			// Force GPU upload by rendering, then yield
-			if (this.schematicRenderer.renderManager) {
-				this.schematicRenderer.renderManager.render();
-			}
-
-			// Let browser breathe - use RAF for real frame timing
-			if (i + MESHES_PER_FRAME < batchedMeshes.length) {
+		// Each render uploads the meshes added since the last one. A fixed two meshes per
+		// frame meant hundreds of full renders on big builds (12s+); grow the batch while
+		// frames stay cheap and shrink it when an upload frame runs long.
+		let perFrame = 2;
+		for (let i = 0; i < batchedMeshes.length;) {
+			const end = Math.min(i + perFrame, batchedMeshes.length);
+			for (; i < end; i++) this.group.add(batchedMeshes[i]);
+			const t0 = performance.now();
+			this.schematicRenderer.renderManager?.render();
+			const frame = performance.now() - t0;
+			perFrame = frame < 12 ? perFrame * 2 : Math.max(1, Math.floor(perFrame / 2));
+			this.reportBuildProgress("Uploading meshes...", 0.9 + (i / batchedMeshes.length) * 0.1);
+			if (i < batchedMeshes.length) {
 				await new Promise<void>((r) => requestAnimationFrame(() => r()));
 			}
 		}
