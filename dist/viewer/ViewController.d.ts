@@ -62,8 +62,10 @@ export declare class ViewController {
     private onKeyDown;
     private onKeyUp;
     private onBlur;
+    private finishTween;
     private onPointerDown;
     private onPointerMove;
+    private onLockedMove;
     private onPointerUp;
     private onContextMenu;
     private isoFrame;
