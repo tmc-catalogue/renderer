@@ -9,6 +9,7 @@ import { EventEmitter } from "events";
 import { SchematicRenderer } from "../SchematicRenderer";
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import { getClampedPixelRatio } from "../utils/pixelRatio";
+import { createTransparentSort } from "../utils/transparentSort";
 
 // Dynamic imports for post-processing (loaded on-demand)
 let EffectComposer: any = null;
@@ -498,6 +499,12 @@ export class RenderManager {
 				powerPreference: "high-performance",
 				preserveDrawingBuffer: true,
 			});
+			this.renderer.setTransparentSort(
+				createTransparentSort(
+					this.schematicRenderer.sceneManager.scene,
+					() => this.schematicRenderer.cameraManager.activeCamera.camera
+				) as any
+			);
 		}
 
 		if (this.initialSizeSet && !this.usesSharedRenderer) {
