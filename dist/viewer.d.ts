@@ -3,6 +3,12 @@ import { type ViewMode } from "./viewer/ViewController";
 export type { ViewMode };
 export type ViewerMode = "auto" | "gpu" | "cpu";
 export type ViewerControls = "orbit" | "shulkr" | "fps";
+export interface ViewerStatus {
+    phase: string;
+    message?: string;
+    /** 0..1 within the phase, when it can be measured. */
+    progress?: number;
+}
 export interface SchematicViewerOptions {
     /** Build mode. "auto" (default): gpu-pull on WebGPU, batched CPU otherwise. */
     mode?: ViewerMode;
@@ -12,10 +18,7 @@ export interface SchematicViewerOptions {
     vanillaPackUrl?: string;
     /** Scene background color (default 0x0f1117). */
     background?: string | number;
-    onStatus?: (status: {
-        phase: string;
-        message?: string;
-    }) => void;
+    onStatus?: (status: ViewerStatus) => void;
     onError?: (error: unknown) => void;
     /** Passthrough of renderer options (see SchematicRendererOptions). */
     rendererOptions?: Record<string, unknown>;
@@ -28,7 +31,6 @@ export interface MaterialCount {
     count: number;
 }
 export interface PickedBlock {
-    /** Position inside the schematic. */
     position: {
         x: number;
         y: number;
@@ -42,11 +44,16 @@ export interface PickedBlock {
 }
 export interface SchematicInfo {
     name: string;
-    /** Tight size of the placed blocks (width, height, length). */
+    /** Size of the placed blocks (width, height, length). */
     size: [number, number, number];
     blockCount: number;
     uniqueBlocks: number;
     regions: string[];
+}
+/** Layer view: everything up to `top`, or only `top` when `single`. */
+export interface LayerView {
+    top: number;
+    single?: boolean;
 }
 export type SchematicFormat = "litematic" | "schem" | "mcstructure";
 export declare class SchematicViewer {
@@ -63,18 +70,20 @@ export declare class SchematicViewer {
     private view;
     private materialCache;
     private highlight;
+    private source;
+    private slice;
+    private layers;
+    private layerGen;
+    private layerChain;
     constructor(container: HTMLElement, options?: SchematicViewerOptions);
     private resolveMode;
     /** Create the canvas + renderer. Resolves when ready to load. */
     init(): Promise<SchematicViewer>;
-    /** Resolves once packs are restored and the renderer can build. */
     ready(): Promise<void>;
     /**
      * Install a resource pack above every other pack, once. Packs persist in IndexedDB,
-     * so later visits only re-enable / re-rank the stored copy (and prune duplicates
-     * older builds stacked up). Lower priority wins; an unset one lands under vanilla.
-     * Call before load() so the first build already uses it (a pack change after a
-     * build re-meshes everything).
+     * so later visits only re-enable or re-rank the stored copy. Call before load(): a
+     * pack change after a build re-meshes everything.
      */
     ensureTopPack(url: string, name: string): Promise<void>;
     /** Fetch (and gunzip if needed) a schematic URL and build it.
@@ -82,44 +91,52 @@ export declare class SchematicViewer {
      * mid-flight when the user drag-drops — unserialized, the slower default finished
      * last and silently replaced the dropped file. */
     load(url: string, name?: string): Promise<void>;
+    private download;
     private doLoad;
     /** Switch build mode (rebuilds the current schematic). */
     setMode(mode: ViewerMode): Promise<void>;
     private setupNavigation;
-    /** The loaded schematic (single-schematic mode keeps exactly one). */
     private get schematic();
-    /** World-space box around the placed blocks. */
+    private visibleY;
     private worldBounds;
     private fitGrid;
     get viewMode(): ViewMode;
-    /** Glide to orbit (3/4 view), plan (top-down) or explore (free flight). */
     setViewMode(mode: ViewMode): void;
     onViewModeChange(listener: (mode: ViewMode) => void): () => void;
-    /** Re-frame the build from the default angle. */
     resetView(): void;
-    /** Touch joystick input for explore mode, each axis in -1..1. */
+    setPointerLock(enabled: boolean): void;
+    get pointerLock(): boolean;
     flyMove(forward: number, strafe: number): void;
     flyVertical(vertical: number): void;
     setFlySpeed(blocksPerSecond: number): void;
     setGridVisible(visible: boolean): void;
     get gridVisible(): boolean;
+    get layerRange(): {
+        min: number;
+        max: number;
+    } | null;
+    get layerView(): LayerView | null;
+    /**
+     * Show the build layer by layer (null shows everything). The visible layers are
+     * meshed as their own schematic so cut faces get real tops; rapid calls collapse to
+     * the latest one.
+     */
+    setLayerView(view: LayerView | null): Promise<void>;
+    private applyLayers;
     /** Block counts of the loaded schematic, most common first (air excluded). */
     getMaterials(): MaterialCount[];
     getInfo(): SchematicInfo | null;
     /**
-     * The block under a viewport point (client coordinates), found by stepping the
-     * view ray through the block grid. Works for every build mode, including the
-     * GPU path whose geometry three.js cannot raycast.
+     * The block under a viewport point (client coordinates). Steps the view ray through
+     * the block grid, because the GPU path's geometry can't be raycast by three.js.
      */
     pickBlock(clientX: number, clientY: number): PickedBlock | null;
     private describeBlock;
-    /** Outline one block (schematic coordinates), or clear the outline with null. */
     highlightBlock(position: {
         x: number;
         y: number;
         z: number;
     } | null): void;
-    /** Re-encode the loaded schematic in another format. */
     exportAs(format: SchematicFormat): {
         blob: Blob;
         filename: string;

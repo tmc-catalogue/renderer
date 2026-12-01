@@ -5,11 +5,10 @@ export interface ViewControllerHost {
     canvas: HTMLCanvasElement;
     camera: () => THREE.PerspectiveCamera;
     controls: () => OrbitControls | null;
-    /** World-space box around the build, or null before anything loads. */
     bounds: () => THREE.Box3 | null;
     invalidate: () => void;
     setContinuous: (reason: string, active: boolean) => void;
-    /** The renderer's built-in WASD glide; only orbit mode leaves the keys to it. */
+    /** The renderer's own WASD glide, which would double up with plan and explore keys. */
     setGlideEnabled: (enabled: boolean) => void;
 }
 export declare class ViewController {
@@ -28,17 +27,19 @@ export declare class ViewController {
     private touchVertical;
     private looking;
     private lookDirty;
+    private lockLook;
     flySpeed: number;
     constructor(host: ViewControllerHost);
     get viewMode(): ViewMode;
+    get pointerLock(): boolean;
+    get pointerLocked(): boolean;
     onModeChange(listener: (mode: ViewMode) => void): () => void;
-    /** Snap to the default three-quarter view of the build (used after loading). */
     frame(): void;
     setViewMode(mode: ViewMode): void;
-    /** Touch joystick input for explore mode, each axis in -1..1. */
+    /** In explore, a click captures the mouse like the game does; Esc releases it. */
+    setPointerLock(enabled: boolean): void;
     flyMove(forward: number, strafe: number): void;
     flyVertical(vertical: number): void;
-    /** Called every frame after the orbit controls have updated. */
     update(dt: number): void;
     dispose(): void;
     private switchTo;
