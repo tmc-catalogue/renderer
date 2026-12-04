@@ -38,9 +38,10 @@ import { buildEndPortalMesh, makeEndPortalMaterial } from "../meshing/EndPortal"
 import { fluidPaletteStates } from "../meshing/FluidStateLookup";
 import {
 	SchematicBlocks,
-	hasMultipleRegions,
-	readMultiRegionBounds,
-	type IndexedBlock,
+	canMeshDenseVolume,
+	isAirBlock,
+	type BlockBounds,
+	type IndexedBlocks,
 	type BlockPosition as BlockCoordinates,
 } from "../meshing/SchematicBlocks";
 import { bakeStaticModelParts } from "../meshing/StaticModelParts";
@@ -151,9 +152,8 @@ export class SchematicObject extends EventEmitter {
 
 	private meshesReady: Promise<void>;
 
-	// Cache for dimensions to avoid repeated calls
-	private _cachedDimensions: BlockCoordinates | null = null;
-	private multiRegionBounds?: ReturnType<typeof readMultiRegionBounds>;
+	private multiRegionBounds?: ReturnType<SchematicBlocks["readBounds"]>;
+	private multipleRegions?: boolean;
 	private blockEntitiesMap: Map<string, any> | null = null;
 
 	constructor(
@@ -272,12 +272,10 @@ export class SchematicObject extends EventEmitter {
 
 		// Initialize rendering bounds to the full schematic dimensions
 		// But they are disabled by default (they won't be used for culling unless explicitly enabled)
-		const regionBounds = this.getMultiRegionBounds();
+		const { min, max } = this.getFullRenderingBounds();
 		this.renderingBounds = {
-			min: new THREE.Vector3(...(regionBounds?.min ?? [0, 0, 0])),
-			max: regionBounds
-				? new THREE.Vector3(...regionBounds.max).addScalar(1)
-				: new THREE.Vector3(...schematicDimensions),
+			min: new THREE.Vector3(...min),
+			max: new THREE.Vector3(...max),
 			enabled: false, // Disabled by default
 		};
 
@@ -360,11 +358,7 @@ export class SchematicObject extends EventEmitter {
 			},
 			// Reset to full dimensions
 			reset() {
-				const dimensions = self.getDimensions();
-				self.setRenderingBounds(
-					new THREE.Vector3(0, 0, 0),
-					new THREE.Vector3(dimensions[0], dimensions[1], dimensions[2])
-				);
+				self.resetRenderingBounds();
 				return "Reset to full dimensions";
 			},
 			// Toggle helper visibility
@@ -459,35 +453,44 @@ export class SchematicObject extends EventEmitter {
 		this._propertyWatcherTimer = setTimeout(checkForChanges, 250);
 	}
 
-	/**
-	 * Get schematic dimensions (allocated space).
-	 * Returns [width, height, length] tuple.
-	 */
-	public getDimensions(): [number, number, number] {
-		if (!this._cachedDimensions) {
-			const dimensions = this.getMultiRegionBounds()
-				? this.getTightDimensions()
-				: this.schematicWrapper.get_dimensions();
-			this._cachedDimensions = [dimensions[0], dimensions[1], dimensions[2]];
-		}
-		return this._cachedDimensions;
+	/** Get the schematic size. Multi-region sizes are the span of occupied cells. */
+	public getDimensions(): BlockCoordinates {
+		const bounds = this.getMultiRegionBounds();
+		if (bounds) return this.getTightDimensions();
+		const dimensions = this.schematicWrapper.get_dimensions();
+		return [dimensions[0], dimensions[1], dimensions[2]];
+	}
+
+	private hasMultipleRegions(): boolean {
+		return (this.multipleRegions ??= (this.schematicWrapper.get_region_names?.().length ?? 0) > 1);
 	}
 
 	private getMultiRegionBounds() {
 		if (this.multiRegionBounds === undefined) {
-			this.multiRegionBounds = hasMultipleRegions(this.schematicWrapper)
-				? readMultiRegionBounds(this.schematicWrapper)
+			this.multiRegionBounds = this.hasMultipleRegions()
+				? new SchematicBlocks(this.schematicWrapper).readBounds()
 				: null;
 		}
 		return this.multiRegionBounds;
 	}
 
+	/** Full bounds in schematic coordinates, with an exclusive maximum. */
+	public getFullRenderingBounds(): BlockBounds {
+		const { origin: min, size } = this.getGridVolume();
+		return { min: [...min], max: [min[0] + size[0], min[1] + size[1], min[2] + size[2]] };
+	}
+
 	private getGridVolume(): { origin: BlockCoordinates; size: BlockCoordinates } {
-		const regionBounds = this.getMultiRegionBounds();
 		return {
-			origin: regionBounds?.min ?? [0, 0, 0],
+			origin: this.getMultiRegionBounds()?.min ?? [0, 0, 0],
 			size: this.getDimensions(),
 		};
+	}
+
+	private invalidateSchematicData(): void {
+		this.multiRegionBounds = undefined;
+		this.multipleRegions = undefined;
+		this.blockEntitiesMap = null;
 	}
 
 	/**
@@ -500,6 +503,7 @@ export class SchematicObject extends EventEmitter {
 			const { min, max } = regionBounds;
 			return [max[0] - min[0] + 1, max[1] - min[1] + 1, max[2] - min[2] + 1];
 		}
+		if (this.hasMultipleRegions()) return [0, 0, 0];
 		const dimensions = this.schematicWrapper.get_tight_dimensions();
 		return [dimensions[0], dimensions[1], dimensions[2]];
 	}
@@ -509,7 +513,9 @@ export class SchematicObject extends EventEmitter {
 	 * Returns null if no non-air blocks have been placed
 	 */
 	public getTightBoundsMin(): [number, number, number] | null {
-		const min = this.getMultiRegionBounds()?.min ?? this.schematicWrapper.get_tight_bounds_min();
+		const min = this.hasMultipleRegions()
+			? this.getMultiRegionBounds()?.min
+			: this.schematicWrapper.get_tight_bounds_min();
 		if (!min) return null;
 		return [min[0], min[1], min[2]];
 	}
@@ -519,7 +525,9 @@ export class SchematicObject extends EventEmitter {
 	 * Returns null if no non-air blocks have been placed
 	 */
 	public getTightBoundsMax(): [number, number, number] | null {
-		const max = this.getMultiRegionBounds()?.max ?? this.schematicWrapper.get_tight_bounds_max();
+		const max = this.hasMultipleRegions()
+			? this.getMultiRegionBounds()?.max
+			: this.schematicWrapper.get_tight_bounds_max();
 		if (!max) return null;
 		return [max[0], max[1], max[2]];
 	}
@@ -905,9 +913,14 @@ export class SchematicObject extends EventEmitter {
 					result = await this.buildSchematicMeshesBatched(schematicObject, chunkDimensions);
 					break;
 				case "gpu":
-				case "gpu-pull":
+				case "gpu-pull": {
 					// WebGPU compute mesher (oracle-validated); falls back to batched on any failure.
 					// gpu-pull renders directly from the 8B/tri record stream (no vertex readback).
+					const multiRegion = this.getMultiRegionBounds();
+					if (multiRegion && !canMeshDenseVolume(this.getDimensions(), multiRegion.blockCount)) {
+						result = await this.buildSchematicMeshesBatched(schematicObject, chunkDimensions);
+						break;
+					}
 					try {
 						if (await this.getGpuMeshBuilder()) {
 							result =
@@ -923,6 +936,7 @@ export class SchematicObject extends EventEmitter {
 					}
 					result = await this.buildSchematicMeshesBatched(schematicObject, chunkDimensions);
 					break;
+				}
 				default:
 					throw new Error(
 						`Invalid build mode: ${buildMode}. Use 'immediate', 'incremental', 'instanced', or 'batched'.`
@@ -2004,29 +2018,17 @@ export class SchematicObject extends EventEmitter {
 	private async buildFluidSurface(schematicObject: SchematicObject): Promise<THREE.Mesh[]> {
 		this.bubbleMesh = null;
 		try {
-			const { buildFluidMeshes, hasFluid } = await import("../meshing/WaterMesher");
-			const { createFluidStateLookup } = await import("../meshing/FluidStateLookup");
+			const { buildSchematicFluidMeshes } = await import("../meshing/SchematicFluids");
 			const blocks = new SchematicBlocks(schematicObject.schematicWrapper);
-			const states = fluidPaletteStates(blocks.palette);
-			if (!states.some(hasFluid)) return [];
-			const {
-				origin,
-				size: [sx, sy, sz],
-			} = this.getGridVolume();
-			const textures = this.schematicRenderer.cubane.getAssetLoader().getFluidTextures();
-			const getBlock = createFluidStateLookup(
+			const { origin, size } = this.getGridVolume();
+			const fluid = buildSchematicFluidMeshes(
 				blocks,
-				states,
-				sx,
-				sy,
-				sz,
-				{
-					bounds: schematicObject.renderingBounds,
-					hiddenCells: this.hiddenCells,
-				},
-				origin
+				origin,
+				size,
+				{ bounds: schematicObject.renderingBounds, hiddenCells: this.hiddenCells },
+				() => this.schematicRenderer.cubane.getAssetLoader().getFluidTextures(),
+				this.getMultiRegionBounds()?.blockCount
 			);
-			const fluid = buildFluidMeshes(getBlock, sx, sy, sz, textures);
 			if (fluid.bubbleCells.length) {
 				const { buildBubbleMesh } = await import("../meshing/BubbleColumns");
 				const texture = await this.schematicRenderer.cubane
@@ -2035,10 +2037,7 @@ export class SchematicObject extends EventEmitter {
 				this.bubbleMesh = buildBubbleMesh(fluid.bubbleCells, texture);
 				if (this.bubbleMesh) fluid.meshes.push(this.bubbleMesh);
 			}
-			for (const mesh of fluid.meshes) {
-				mesh.userData.fluidMesh = true;
-				mesh.position.set(...origin);
-			}
+			for (const mesh of fluid.meshes) mesh.userData.fluidMesh = true;
 			console.log(
 				`[FluidMesh] ${fluid.cells.toLocaleString()} fluid cells → ${fluid.meshes.length} meshes in ${fluid.ms.toFixed(0)}ms`
 			);
@@ -2458,11 +2457,8 @@ export class SchematicObject extends EventEmitter {
 	 * Resets the rendering bounds to include the full schematic
 	 */
 	public resetRenderingBounds(): void {
-		const dimensions = this.getDimensions();
-		this.setRenderingBounds(
-			new THREE.Vector3(0, 0, 0),
-			new THREE.Vector3(dimensions[0], dimensions[1], dimensions[2])
-		);
+		const { min, max } = this.getFullRenderingBounds();
+		this.setRenderingBounds(new THREE.Vector3(...min), new THREE.Vector3(...max));
 	}
 
 	public async getMeshes(): Promise<THREE.Object3D[]> {
@@ -2602,8 +2598,7 @@ export class SchematicObject extends EventEmitter {
 
 	private async rebuildMeshNow() {
 		performanceMonitor.startOperation(`rebuildMesh-${this.name}`);
-		this._cachedDimensions = null;
-		this.multiRegionBounds = undefined;
+		this.invalidateSchematicData();
 
 		// Show progress bar if enabled in renderer options
 		const renderer = this.sceneManager?.schematicRenderer;
@@ -3030,9 +3025,7 @@ export class SchematicObject extends EventEmitter {
 		this.schematicWrapper.set_block(position.x, position.y, position.z, blockType);
 
 		// Invalidate cached dimensions since we modified the schematic
-		this._cachedDimensions = null;
-		this.multiRegionBounds = undefined;
-		this.blockEntitiesMap = null;
+		this.invalidateSchematicData();
 
 		// performanceMonitor.endOperation("setBlockNoRebuild");
 	}
@@ -3048,9 +3041,7 @@ export class SchematicObject extends EventEmitter {
 		}
 
 		this.schematicWrapper.setBlockWithNbt(position.x, position.y, position.z, blockType, nbtData);
-		this._cachedDimensions = null;
-		this.multiRegionBounds = undefined;
-		this.blockEntitiesMap = null;
+		this.invalidateSchematicData();
 		performanceMonitor.endOperation("setBlockWithNbt");
 	}
 
@@ -3184,17 +3175,10 @@ export class SchematicObject extends EventEmitter {
 			targetPosition = new THREE.Vector3(targetPosition[0], targetPosition[1], targetPosition[2]);
 		}
 
-		const sourceDimensions = sourceSchematic.getDimensions();
-
-		if (!sourceMin) {
-			sourceMin = new THREE.Vector3(0, 0, 0);
-		}
-		if (!sourceMax) {
-			sourceMax = new THREE.Vector3(
-				sourceDimensions[0] - 1,
-				sourceDimensions[1] - 1,
-				sourceDimensions[2] - 1
-			);
+		if (!sourceMin || !sourceMax) {
+			const { min, max } = sourceSchematic.getFullRenderingBounds();
+			sourceMin ??= new THREE.Vector3(...min);
+			sourceMax ??= new THREE.Vector3(...max).addScalar(-1);
 		}
 
 		if (!targetPosition) {
@@ -3205,7 +3189,7 @@ export class SchematicObject extends EventEmitter {
 			excludeBlocks = [];
 		}
 
-		await this.schematicWrapper.copy_region(
+		this.schematicWrapper.copy_region(
 			sourceSchematic.schematicWrapper,
 			sourceMin.x,
 			sourceMin.y,
@@ -3218,6 +3202,7 @@ export class SchematicObject extends EventEmitter {
 			targetPosition.z,
 			excludeBlocks
 		);
+		this.invalidateSchematicData();
 
 		if (rebuild) {
 			await this.rebuildMesh();
@@ -3313,16 +3298,19 @@ export class SchematicObject extends EventEmitter {
 
 	public async replaceBlock(replaceBlock: string, newBlock: string) {
 		const blocks: [THREE.Vector3, string][] = [];
-		const dimensions = this.getDimensions();
-		for (let x = 0; x < dimensions[0]; x++) {
-			for (let y = 0; y < dimensions[1]; y++) {
-				for (let z = 0; z < dimensions[2]; z++) {
-					const block = this.schematicWrapper.get_block(x, y, z);
-					if (block === replaceBlock) {
-						blocks.push([new THREE.Vector3(x, y, z), newBlock]);
-					}
-				}
-			}
+		if (this.hasMultipleRegions() && !isAirBlock(replaceBlock)) {
+			const source = new SchematicBlocks(this.schematicWrapper);
+			source.forEachBlock((x, y, z, index) => {
+				if ((source.palette[index]?.name ?? source.palette[index]?.Name) === replaceBlock)
+					blocks.push([new THREE.Vector3(x, y, z), newBlock]);
+			});
+		} else {
+			const { min, max } = this.getFullRenderingBounds();
+			for (let x = min[0]; x < max[0]; x++)
+				for (let y = min[1]; y < max[1]; y++)
+					for (let z = min[2]; z < max[2]; z++)
+						if (this.schematicWrapper.get_block(x, y, z) === replaceBlock)
+							blocks.push([new THREE.Vector3(x, y, z), newBlock]);
 		}
 		await this.setBlocks(blocks);
 	}
@@ -3394,27 +3382,34 @@ export class SchematicObject extends EventEmitter {
 		source: SchematicBlocks
 	): Int32Array | undefined {
 		const { chunkWidth: width, chunkHeight: height, chunkLength: length } = this.chunkDimensions;
-		const wrapper = this.schematicWrapper;
 		// Read just the six one-block-thick faces. Edges and corners cannot occlude a face.
 		const planes = [
-			wrapper.get_chunk_blocks_indices(x - 1, y, z, 1, height, length),
-			wrapper.get_chunk_blocks_indices(x + width, y, z, 1, height, length),
-			wrapper.get_chunk_blocks_indices(x, y - 1, z, width, 1, length),
-			wrapper.get_chunk_blocks_indices(x, y + height, z, width, 1, length),
-			wrapper.get_chunk_blocks_indices(x, y, z - 1, width, height, 1),
-			wrapper.get_chunk_blocks_indices(x, y, z + length, width, height, 1),
+			source.readChunk([x - 1, y, z], [1, height, length]),
+			source.readChunk([x + width, y, z], [1, height, length]),
+			source.readChunk([x, y - 1, z], [width, 1, length]),
+			source.readChunk([x, y + height, z], [width, 1, length]),
+			source.readChunk([x, y, z - 1], [width, height, 1]),
+			source.readChunk([x, y, z + length], [width, height, 1]),
 		];
-		const blockCount = planes.reduce((count, plane) => count + plane.length, 0);
-		if (!blockCount) return;
-		const apron = new Int32Array(blockCount * 4);
+		const elements = planes.reduce(
+			(count, plane) => count + (Array.isArray(plane) ? plane.length * 4 : plane.length),
+			0
+		);
+		if (!elements) return;
+		const apron = new Int32Array(elements);
 		let offset = 0;
 		for (const plane of planes) {
-			for (const block of source.remap(plane as IndexedBlock[])) {
-				apron.set(block, offset);
-				offset += 4;
+			if (Array.isArray(plane)) {
+				for (const block of plane) {
+					apron.set(block, offset);
+					offset += 4;
+				}
+			} else {
+				apron.set(plane, offset);
+				offset += plane.length;
 			}
 		}
-		return apron.subarray(0, offset);
+		return apron;
 	}
 
 	private async rebuildChunkNow(
@@ -3452,7 +3447,7 @@ export class SchematicObject extends EventEmitter {
 		// Use WASM optimization to get both blocks and pre-filtered entities
 		// Cast to any as TS definitions might not be up to date immediately
 		let chunkData: any;
-		let blocks: Parameters<SchematicBlocks["remap"]>[0];
+		let blocks: IndexedBlocks | undefined;
 		let entities: any[] | undefined;
 
 		// Check if the new method exists (it should with nucleation 0.1.116)
@@ -3467,19 +3462,16 @@ export class SchematicObject extends EventEmitter {
 			);
 			blocks = chunkData.blocks;
 			entities = chunkData.entities;
-		} else {
-			// Fallback for older versions
-			blocks = this.schematicWrapper.get_chunk_blocks_indices(
-				chunkOffset.x,
-				chunkOffset.y,
-				chunkOffset.z,
+		}
+		const indexedBlocks = source.readChunk(
+			[chunkOffset.x, chunkOffset.y, chunkOffset.z],
+			[
 				this.chunkDimensions.chunkWidth,
 				this.chunkDimensions.chunkHeight,
-				this.chunkDimensions.chunkLength
-			) as typeof blocks;
-		}
-
-		const indexedBlocks = source.remap(blocks);
+				this.chunkDimensions.chunkLength,
+			],
+			blocks
+		);
 		if (!indexedBlocks.length) {
 			this.removeChunkObjects(chunkX, chunkY, chunkZ);
 			return;
@@ -3542,20 +3534,15 @@ export class SchematicObject extends EventEmitter {
 	}
 
 	public containsPosition(position: THREE.Vector3): boolean {
-		// Calculate the bounds of the schematic
-		const dimensions = this.getDimensions();
-		const min = this.position.clone();
-		const max = min
-			.clone()
-			.add(new THREE.Vector3(dimensions[0], dimensions[1], dimensions[2]).multiply(this.scale));
-
+		const { min, max } = this.getFullRenderingBounds();
+		const local = this.group.worldToLocal(position.clone());
 		return (
-			position.x >= min.x &&
-			position.x <= max.x &&
-			position.y >= min.y &&
-			position.y <= max.y &&
-			position.z >= min.z &&
-			position.z <= max.z
+			local.x >= min[0] &&
+			local.x <= max[0] &&
+			local.y >= min[1] &&
+			local.y <= max[1] &&
+			local.z >= min[2] &&
+			local.z <= max[2]
 		);
 	}
 
@@ -3662,54 +3649,57 @@ export class SchematicObject extends EventEmitter {
 
 	// Optimized getAllBlocks method with optional filtering
 	public getAllBlocks(filter?: (block: BlockData) => boolean): BlockData[] {
-		const dimensions = this.getDimensions();
 		const blocks: BlockData[] = [];
-
-		for (let x = 0; x < dimensions[0]; x++) {
-			for (let y = 0; y < dimensions[1]; y++) {
-				for (let z = 0; z < dimensions[2]; z++) {
-					const blockName = this.schematicWrapper.get_block(x, y, z);
-					if (blockName && blockName !== "minecraft:air") {
-						// Get block properties using the correct method name
+		const { chunkWidth, chunkHeight, chunkLength } = this.chunkDimensions;
+		const include = (
+			x: number,
+			y: number,
+			z: number,
+			name: string,
+			properties: Record<string, string>
+		) => {
+			const entries = Object.entries(properties);
+			const block: BlockData = {
+				x,
+				y,
+				z,
+				name,
+				properties,
+				chunk_x: Math.floor(x / chunkWidth),
+				chunk_y: Math.floor(y / chunkHeight),
+				chunk_z: Math.floor(z / chunkLength),
+				stateKey: entries.length
+					? `${name}[${entries.map(([key, value]) => `${key}=${value}`).join(",")}]`
+					: name,
+			};
+			if (!filter || filter(block)) blocks.push(block);
+		};
+		if (this.hasMultipleRegions()) {
+			const source = new SchematicBlocks(this.schematicWrapper);
+			source.forEachBlock((x, y, z, index) => {
+				const entry = source.palette[index];
+				const name = entry?.name ?? entry?.Name;
+				if (name) include(x, y, z, name, entry.properties ?? entry.Properties ?? {});
+			});
+		} else {
+			const { min, max } = this.getFullRenderingBounds();
+			for (let x = min[0]; x < max[0]; x++) {
+				for (let y = min[1]; y < max[1]; y++) {
+					for (let z = min[2]; z < max[2]; z++) {
+						const name = this.schematicWrapper.get_block(x, y, z);
+						if (!name || name === "minecraft:air") continue;
 						let properties = {};
 						try {
-							const blockWithProps = this.schematicWrapper.get_block_with_properties?.(x, y, z);
-							if (blockWithProps) {
-								// Extract properties from BlockStateWrapper if available
-								properties = blockWithProps.properties || {};
-							}
-						} catch (error) {
-							// Fallback to empty properties if method doesn't exist or fails
-							properties = {};
+							properties =
+								this.schematicWrapper.get_block_with_properties?.(x, y, z)?.properties || {};
+						} catch {
+							// Some wrappers don't expose block properties.
 						}
-
-						const blockData: BlockData = {
-							x,
-							y,
-							z,
-							name: blockName,
-							properties: properties,
-							chunk_x: Math.floor(x / this.chunkDimensions.chunkWidth),
-							chunk_y: Math.floor(y / this.chunkDimensions.chunkHeight),
-							chunk_z: Math.floor(z / this.chunkDimensions.chunkLength),
-							stateKey: `${blockName}${
-								Object.keys(properties).length > 0
-									? `[${Object.entries(properties)
-											.map(([k, v]) => `${k}=${v}`)
-											.join(",")}]`
-									: ""
-							}`, // Generate stateKey
-						};
-
-						// Apply filter if provided
-						if (!filter || filter(blockData)) {
-							blocks.push(blockData);
-						}
+						include(x, y, z, name, properties);
 					}
 				}
 			}
 		}
-
 		return blocks;
 	}
 
@@ -3719,9 +3709,6 @@ export class SchematicObject extends EventEmitter {
 	 * @returns Settings object with properties and methods
 	 */
 	public createBoundsControls(): any {
-		const dimensions = this.getDimensions();
-		const [width, height, depth] = dimensions;
-
 		const settings = {
 			minX: this.renderingBounds.min.x,
 			maxX: this.renderingBounds.max.x,
@@ -3770,14 +3757,8 @@ export class SchematicObject extends EventEmitter {
 			// Reset to full dimensions
 			reset: () => {
 				this.resetRenderingBounds();
-				// Update local settings to match
-				settings.minX = 0;
-				settings.maxX = width;
-				settings.minY = 0;
-				settings.maxY = height;
-				settings.minZ = 0;
-				settings.maxZ = depth;
-				return `Reset rendering bounds to full dimensions: [${width}, ${height}, ${depth}]`;
+				settings.syncFromCurrent();
+				return "Reset to full rendering bounds";
 			},
 
 			// Toggle helper visibility

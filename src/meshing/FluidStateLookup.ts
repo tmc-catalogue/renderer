@@ -1,12 +1,13 @@
-import type { BlockPosition, SchematicBlocks } from "./SchematicBlocks";
+import {
+	forEachIndexedBlock,
+	type BlockPosition,
+	type IndexedBlocks,
+	type SchematicBlocks,
+} from "./SchematicBlocks";
+
 import type { GetBlock } from "./WaterMesher";
 
-export interface PaletteEntry {
-	name?: string;
-	Name?: string;
-	properties?: Record<string, string>;
-	Properties?: Record<string, string>;
-}
+export { fluidPaletteStates } from "./SchematicBlocks";
 
 export interface FluidStateFilter {
 	bounds?: {
@@ -17,25 +18,56 @@ export interface FluidStateFilter {
 	hiddenCells?: ReadonlySet<string>;
 }
 
-/** Serialize each palette entry once, including fluid levels and waterlogged state. */
-export function fluidPaletteStates(palette: readonly PaletteEntry[]): string[] {
-	return palette.map((entry) => {
-		const name = entry.name || entry.Name || "";
-		const props = entry.properties || entry.Properties || {};
-		const keys = Object.keys(props).sort();
-		return keys.length ? `${name}[${keys.map((key) => `${key}=${props[key]}`).join(",")}]` : name;
-	});
-}
+type ReadCells = (read: (x: number, y: number, z: number, index: number) => void) => void;
 
-/** Build the fluid scan's lookup with chunk-level WASM calls, never per-cell wrappers. */
+/** Build the fluid scan's lookup with chunk-level WASM calls. */
 export function createFluidStateLookup(
 	schematic: Pick<SchematicBlocks, "create_lazy_chunk_iterator">,
 	states: readonly string[],
 	sx: number,
 	sy: number,
 	sz: number,
-	{ bounds, hiddenCells }: FluidStateFilter = {},
-	[ox, oy, oz]: BlockPosition = [0, 0, 0]
+	filter: FluidStateFilter = {},
+	origin: BlockPosition = [0, 0, 0]
+): GetBlock {
+	return buildFluidStateLookup(states, [sx, sy, sz], filter, origin, (read) => {
+		const iterator = schematic.create_lazy_chunk_iterator(16, 16, 16, "bottom_up", 0, 0, 0);
+		try {
+			while (iterator.has_next()) {
+				const blocks = iterator.next()?.blocks;
+				if (blocks) forEachIndexedBlock(blocks, read);
+			}
+		} finally {
+			iterator.free();
+		}
+	});
+}
+
+export function createFluidTileLookup(
+	blocks: IndexedBlocks,
+	states: readonly string[],
+	size: BlockPosition,
+	filter: FluidStateFilter,
+	origin: BlockPosition
+): GetBlock {
+	const { bounds, hiddenCells } = filter;
+	return buildFluidStateLookup(states, size, { bounds }, origin, (read) => {
+		if (!hiddenCells?.size) {
+			forEachIndexedBlock(blocks, read);
+		} else {
+			forEachIndexedBlock(blocks, (x, y, z, index) => {
+				if (!hiddenCells.has(`${x},${y},${z}`)) read(x, y, z, index);
+			});
+		}
+	});
+}
+
+function buildFluidStateLookup(
+	states: readonly string[],
+	[sx, sy, sz]: BlockPosition,
+	{ bounds, hiddenCells }: FluidStateFilter,
+	[ox, oy, oz]: BlockPosition,
+	populate: ReadCells
 ): GetBlock {
 	// Zero means missing/air, independently of where air appears in the palette.
 	// Most palettes fit in one or two bytes per cell; large palettes retain full indices.
@@ -60,22 +92,7 @@ export function createFluidStateLookup(
 			gz = z - oz;
 		if (inside(gx, gy, gz)) grid[(gy * sz + gz) * sx + gx] = index + 1;
 	};
-	const iterator = schematic.create_lazy_chunk_iterator(16, 16, 16, "bottom_up", 0, 0, 0);
-	try {
-		while (iterator.has_next()) {
-			const blocks = iterator.next()?.blocks as Int32Array | Uint32Array | number[][] | undefined;
-			if (!blocks) continue;
-			if (blocks instanceof Int32Array || blocks instanceof Uint32Array) {
-				for (let i = 0; i + 3 < blocks.length; i += 4) {
-					put(blocks[i], blocks[i + 1], blocks[i + 2], blocks[i + 3]);
-				}
-			} else {
-				for (const [x, y, z, index] of blocks) put(x, y, z, index);
-			}
-		}
-	} finally {
-		iterator.free();
-	}
+	populate(put);
 	// Filter hidden cells once, instead of allocating a coordinate string per scanned cell.
 	for (const cell of hiddenCells ?? []) {
 		const [x, y, z] = cell.split(",").map(Number);

@@ -549,14 +549,15 @@ export class SchematicViewer {
 		if (!wrapper) return [];
 		// blocks() allocates an object per block (minutes on a 1M-block build)
 		const source = new SchematicBlocks(wrapper);
-		const perIndex = new Map<number, number>();
-		for (const [, , , index] of source.remap(wrapper.blocks_indices())) {
-			perIndex.set(index, (perIndex.get(index) ?? 0) + 1);
-		}
+		const perIndex = new Uint32Array(source.palette.length);
+		source.forEachBlock((_x, _y, _z, index) => {
+			perIndex[index]++;
+		});
 		const counts = new Map<string, number>();
-		for (const [index, count] of perIndex) {
+		for (let index = 0; index < perIndex.length; index++) {
+			const count = perIndex[index];
 			const id = source.palette[index]?.name ?? source.palette[index]?.Name;
-			if (!id || isAir(id)) continue;
+			if (!count || !id || isAir(id)) continue;
 			counts.set(id, (counts.get(id) ?? 0) + count);
 		}
 		this.materialCache = [...counts]

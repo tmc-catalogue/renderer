@@ -2027,7 +2027,6 @@ export class WorldMeshBuilder {
 		const schematic = schematicObject.schematicWrapper;
 
 		const source = new SchematicBlocks(schematic);
-		const allBlockIndices = source.remap(schematic.blocks_indices());
 
 		const allBlocks: Array<{
 			x: number;
@@ -2036,26 +2035,21 @@ export class WorldMeshBuilder {
 			paletteIndex: number;
 		}> = [];
 
-		for (const blockData of allBlockIndices) {
-			const [x, y, z, paletteIndex] = blockData;
-			if (schematicObject.hiddenCells?.has(`${x},${y},${z}`)) continue;
-
-			const renderingBounds = schematicObject.renderingBounds;
-			if (renderingBounds?.enabled) {
-				if (
-					x < renderingBounds.min.x ||
+		const renderingBounds = schematicObject.renderingBounds;
+		source.forEachBlock((x, y, z, paletteIndex) => {
+			if (schematicObject.hiddenCells?.has(`${x},${y},${z}`)) return;
+			if (
+				renderingBounds?.enabled &&
+				(x < renderingBounds.min.x ||
 					x >= renderingBounds.max.x ||
 					y < renderingBounds.min.y ||
 					y >= renderingBounds.max.y ||
 					z < renderingBounds.min.z ||
-					z >= renderingBounds.max.z
-				) {
-					continue;
-				}
-			}
-
+					z >= renderingBounds.max.z)
+			)
+				return;
 			allBlocks.push({ x, y, z, paletteIndex });
-		}
+		});
 
 		this.instancedRenderer.renderBlocksInstanced(allBlocks);
 	}

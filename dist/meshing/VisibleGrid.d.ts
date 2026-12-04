@@ -1,4 +1,5 @@
 import type { FluidStateFilter } from "./FluidStateLookup";
+import type { BlockPosition } from "./SchematicBlocks";
 /** Extract the same half-open, cell-aligned volume used by the surface passes.
  * Zero is reserved by the GPU mesher; remap palette indices if zero isn't air. */
 export declare function extractVisibleGrid(schematic: {
@@ -6,7 +7,7 @@ export declare function extractVisibleGrid(schematic: {
 }, palette: ReadonlyArray<{
     name?: string;
     Name?: string;
-}>, sx: number, sy: number, sz: number, { bounds, hiddenCells }?: FluidStateFilter): {
+}>, sx: number, sy: number, sz: number, { bounds, hiddenCells }?: FluidStateFilter, [ox, oy, oz]?: BlockPosition): {
     grid: Uint32Array;
     indexOffset: number;
 };

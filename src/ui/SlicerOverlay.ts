@@ -8,6 +8,7 @@
 // `renderer.showSlicerOverlay()`.
 
 import type { SchematicRenderer } from "../SchematicRenderer";
+import type { BlockBounds } from "../meshing/SchematicBlocks";
 import type { SchematicObject } from "../managers/SchematicObject";
 import { createSelect } from "./UIComponents";
 import { debounce, type DebouncedFunction } from "../utils/debounce";
@@ -42,7 +43,6 @@ interface AxisRow {
 	maxInput: HTMLInputElement;
 	fillEl: HTMLDivElement;
 	readout: HTMLElement;
-	size: number;
 }
 
 const STYLE_ID = "schematic-slicer-overlay-styles";
@@ -524,7 +524,7 @@ export class SlicerOverlay {
 		readout.textContent = "—";
 		row.appendChild(readout);
 
-		this.axisRows[axis] = { minInput, maxInput, fillEl: fill, readout, size: 1 };
+		this.axisRows[axis] = { minInput, maxInput, fillEl: fill, readout };
 		this.updateFillVisual(axis);
 		return row;
 	}
@@ -594,7 +594,7 @@ export class SlicerOverlay {
 			this.setActiveSchematic(targetId);
 		} else {
 			this.currentSchematic = null;
-			this.applyAxisRanges(0, 0, 0);
+			this.applyAxisRanges({ min: [0, 0, 0], max: [0, 0, 0] });
 		}
 	}
 
@@ -606,8 +606,7 @@ export class SlicerOverlay {
 		const s = this.renderer.schematicManager?.getSchematic(id);
 		if (!s) return;
 		this.currentSchematic = s;
-		const dims = s.getDimensions();
-		this.applyAxisRanges(dims[0], dims[1], dims[2]);
+		this.applyAxisRanges(s.getFullRenderingBounds());
 		this.syncSlidersFromBounds();
 		if (this.isVisible() && this.helperVisible) {
 			s.renderingBounds.enabled = true;
@@ -620,31 +619,28 @@ export class SlicerOverlay {
 		const first = this.renderer.schematicManager?.getFirstSchematic?.();
 		if (first) {
 			this.currentSchematic = first;
-			const dims = first.getDimensions();
-			this.applyAxisRanges(dims[0], dims[1], dims[2]);
+			this.applyAxisRanges(first.getFullRenderingBounds());
 			this.syncSlidersFromBounds();
 		}
 		return this.currentSchematic;
 	}
 
-	private applyAxisRanges(w: number, h: number, d: number): void {
-		const setRange = (axis: "x" | "y" | "z", size: number) => {
+	private applyAxisRanges({ min, max }: BlockBounds): void {
+		const setRange = (axis: "x" | "y" | "z", i: number) => {
 			const row = this.axisRows[axis];
 			if (!row) return;
-			const safe = Math.max(1, size);
-			row.size = safe;
-			row.minInput.min = "0";
-			row.minInput.max = String(safe);
-			row.maxInput.min = "0";
-			row.maxInput.max = String(safe);
-			row.minInput.value = "0";
-			row.maxInput.value = String(safe);
-			row.readout.textContent = size > 0 ? `0 – ${size}` : "—";
+			const lo = String(min[i]);
+			const hi = String(max[i]);
+			row.minInput.min = row.maxInput.min = lo;
+			row.minInput.max = row.maxInput.max = hi;
+			row.minInput.value = lo;
+			row.maxInput.value = hi;
+			row.readout.textContent = max[i] > min[i] ? `${lo} – ${hi}` : "—";
 			this.updateFillVisual(axis);
 		};
-		setRange("x", w);
-		setRange("y", h);
-		setRange("z", d);
+		setRange("x", 0);
+		setRange("y", 1);
+		setRange("z", 2);
 	}
 
 	private syncSlidersFromBounds(): void {
@@ -669,11 +665,12 @@ export class SlicerOverlay {
 		if (!row) return;
 		const lo = parseFloat(row.minInput.value);
 		const hi = parseFloat(row.maxInput.value);
-		const size = row.size || 1;
+		const min = Number(row.minInput.min);
+		const size = Math.max(1, Number(row.minInput.max) - min);
 		// Fill positioning math lives in CSS — we just give it fractions 0..1
 		// for lo/hi and `calc()` inset-aligns the fill with the thumb centers.
-		row.fillEl.style.setProperty("--lo", `${Math.max(0, Math.min(1, lo / size))}`);
-		row.fillEl.style.setProperty("--hi", `${Math.max(0, Math.min(1, hi / size))}`);
+		row.fillEl.style.setProperty("--lo", `${Math.max(0, Math.min(1, (lo - min) / size))}`);
+		row.fillEl.style.setProperty("--hi", `${Math.max(0, Math.min(1, (hi - min) / size))}`);
 	}
 
 	private onAxisInput(axis: "x" | "y" | "z"): void {
@@ -744,7 +741,6 @@ export class SlicerOverlay {
 		target.renderingBounds.enabled = false;
 		target.showRenderingBoundsHelper(false);
 		target.resetRenderingBounds();
-		const dims = target.getDimensions();
-		this.applyAxisRanges(dims[0], dims[1], dims[2]);
+		this.applyAxisRanges(target.getFullRenderingBounds());
 	}
 }

@@ -5,6 +5,7 @@ import { SchematicRenderer } from "../SchematicRenderer";
 import type { MeshBuildingMode } from "../SchematicRendererOptions";
 import type { BlockData } from "../types";
 import type { ExportOptions, ExportResult } from "../types/export";
+import { type BlockBounds, type BlockPosition as BlockCoordinates } from "../meshing/SchematicBlocks";
 import { EditableRegionHighlight } from "./highlight/EditableRegionHighlight";
 export declare class SchematicObject extends EventEmitter {
     private static readonly builderQueues;
@@ -59,7 +60,8 @@ export declare class SchematicObject extends EventEmitter {
         maxZ: number;
     };
     private meshesReady;
-    private _cachedDimensions;
+    private multiRegionBounds?;
+    private multipleRegions?;
     private blockEntitiesMap;
     constructor(schematicRenderer: SchematicRenderer, name: string, schematicWrapper: SchematicWrapper, properties?: Partial<{
         position: THREE.Vector3 | number[];
@@ -79,11 +81,14 @@ export declare class SchematicObject extends EventEmitter {
      */
     private _propertyWatcherTimer;
     private setupPropertyWatchers;
-    /**
-     * Get schematic dimensions (allocated space).
-     * Returns [width, height, length] tuple.
-     */
-    getDimensions(): [number, number, number];
+    /** Get the schematic size. Multi-region sizes are the span of occupied cells. */
+    getDimensions(): BlockCoordinates;
+    private hasMultipleRegions;
+    private getMultiRegionBounds;
+    /** Full bounds in schematic coordinates, with an exclusive maximum. */
+    getFullRenderingBounds(): BlockBounds;
+    private getGridVolume;
+    private invalidateSchematicData;
     /**
      * Get tight dimensions (actual block content, not pre-allocated space)
      * Returns [width, height, length] or [0, 0, 0] if no blocks exist
@@ -393,7 +398,6 @@ export declare class SchematicObject extends EventEmitter {
         sync: () => Promise<void>;
         executor: import("nucleation").TypedCircuitExecutorWrapper;
     };
-    private getPalettes;
     getBlockEntitiesMap(): Map<string, any>;
     setBlockNoRebuild(position: THREE.Vector3 | number[], blockType: string): Promise<void>;
     setBlockWithNbt(position: THREE.Vector3 | number[], blockType: string, nbtData: Record<string, string>): Promise<void>;
