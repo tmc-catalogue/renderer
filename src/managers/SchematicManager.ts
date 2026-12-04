@@ -451,12 +451,12 @@ export class SchematicManager {
 		}
 	}
 
-	addSchematic(schematic: SchematicObject): void {
+	addSchematic(schematic: SchematicObject, loadDefinitionRegions = true): void {
 		this.schematics.set(schematic.id, schematic);
 
 		// Auto-load definition regions from schematic metadata if enabled
 		const defRegionOptions = this.schematicRenderer.options.definitionRegionOptions;
-		if (defRegionOptions?.showOnLoad !== false) {
+		if (loadDefinitionRegions && defRegionOptions?.showOnLoad !== false) {
 			// Defer loading to ensure schematic is fully initialized
 			// Use queueMicrotask for better performance than setTimeout
 			queueMicrotask(() => {
@@ -517,7 +517,7 @@ export class SchematicManager {
 		const schematics = this.getAllSchematics();
 
 		for (const schematic of schematics) {
-			globalBox.union(schematic.getTightWorldBox());
+			globalBox.union(schematic.getTightWorldBox(true));
 		}
 
 		return globalBox;

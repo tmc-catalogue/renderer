@@ -10,6 +10,7 @@
 import * as THREE from "three";
 import { SchematicRenderer } from "./SchematicRenderer";
 import { SchematicBlocks } from "./meshing/SchematicBlocks";
+import type { SchematicWrapper } from "./nucleationExports";
 import { FloorGrid } from "./viewer/FloorGrid";
 import { ViewController, type ViewMode } from "./viewer/ViewController";
 
@@ -72,6 +73,8 @@ export interface LayerView {
 	single?: boolean;
 }
 
+type LayerSourceVersion = { wrapper: SchematicWrapper; revision: number };
+
 export type SchematicFormat = "litematic" | "schem" | "mcstructure";
 
 const EXPORTERS: Record<SchematicFormat, { method: string; extension: string }> = {
@@ -95,12 +98,27 @@ export class SchematicViewer {
 	private grid: FloorGrid | null = null;
 	private view: ViewController | null = null;
 	private materialCache: MaterialCount[] | null = null;
+	private materialCacheRevision?: number;
 	private highlight: THREE.LineSegments | null = null;
 	private source: any = null;
+	private observedSource: any = null;
+	private refreshLayerListener?: () => void;
+	private pickedEntities?: {
+		source: any;
+		revision: number;
+		read: ReturnType<SchematicBlocks["createBlockEntityReader"]>;
+	};
+	private pickedStates?: {
+		source: any;
+		revision: number;
+		values: Map<string, string | undefined>;
+	};
 	private slice: any = null;
 	private layers: LayerView | null = null;
 	private layerGen = 0;
+	private layerBuild = 0;
 	private layerChain: Promise<void> = Promise.resolve();
+	private layerRun?: { gen: number; promise: Promise<void> };
 
 	constructor(
 		private container: HTMLElement,
@@ -313,6 +331,9 @@ export class SchematicViewer {
 			this.layerGen++;
 			this.layers = null;
 			this.slice = null;
+			this.observeLayerSource(null);
+			this.pickedEntities = undefined;
+			this.pickedStates = undefined;
 			this.source = null;
 			r.eventEmitter.on("buildProgress", onBuild);
 			// NOTE: do NOT removeAllSchematics here — loadSchematics replaces the
@@ -396,27 +417,39 @@ export class SchematicViewer {
 		return this.source ?? (this.renderer as any)?.schematicManager?.getAllSchematics?.()[0] ?? null;
 	}
 
+	private get displayedSchematic(): any {
+		return this.slice ?? this.schematic;
+	}
+
 	private visibleY(): [number, number] {
 		const range = this.layerRange;
 		if (!range) return [-Infinity, Infinity];
 		if (!this.layers) return [range.min, range.max];
-		const top = Math.min(Math.max(this.layers.top, range.min), range.max);
+		const top = Math.trunc(Math.min(Math.max(this.layers.top, range.min), range.max));
 		return [this.layers.single ? top : range.min, top];
 	}
 
 	private worldBounds(visibleOnly = false): THREE.Box3 | null {
-		const schematic = this.schematic;
-		if (!schematic) return null;
-		const min = schematic.getTightBoundsMin?.();
-		const max = schematic.getTightBoundsMax?.();
-		if (!min || !max) return null;
-		const [low, high] = visibleOnly ? this.visibleY() : [min[1], max[1]];
-		const origin = schematic.group.position as THREE.Vector3;
-		// block (x, y, z) is centred on origin + (x, y, z)
-		return new THREE.Box3(
-			new THREE.Vector3(min[0], Math.max(min[1], low), min[2]).add(origin).subScalar(0.5),
-			new THREE.Vector3(max[0], Math.min(max[1], high), max[2]).add(origin).addScalar(0.5)
-		);
+		const schematic = visibleOnly ? this.displayedSchematic : this.schematic;
+		const box = this.localBounds(schematic, visibleOnly);
+		if (!box) return null;
+		schematic.group.updateWorldMatrix(true, false);
+		return box.applyMatrix4(schematic.group.matrixWorld);
+	}
+
+	private localBounds(schematic: any, visibleOnly: boolean): THREE.Box3 | null {
+		const bounds = schematic?.getMeshTightBounds(true);
+		if (!bounds) return null;
+		const { min, max } = bounds;
+		const low = new THREE.Vector3(...min);
+		const high = new THREE.Vector3(...max);
+		const clip = visibleOnly && schematic.getMeshRenderingBounds();
+		if (clip?.enabled) {
+			low.max(clip.min.clone().ceil());
+			high.min(clip.max.clone().ceil().addScalar(-1));
+		}
+		if (low.x > high.x || low.y > high.y || low.z > high.z) return null;
+		return new THREE.Box3(low.subScalar(0.5), high.addScalar(0.5));
 	}
 
 	private fitGrid(): void {
@@ -481,10 +514,8 @@ export class SchematicViewer {
 	}
 
 	get layerRange(): { min: number; max: number } | null {
-		const schematic = this.schematic;
-		const min = schematic?.getTightBoundsMin?.();
-		const max = schematic?.getTightBoundsMax?.();
-		return min && max ? { min: min[1], max: max[1] } : null;
+		const bounds = this.schematic?.getTightBounds(true);
+		return bounds ? { min: bounds.min[1], max: bounds.max[1] } : null;
 	}
 
 	get layerView(): LayerView | null {
@@ -493,59 +524,128 @@ export class SchematicViewer {
 
 	/**
 	 * Show the build layer by layer (null shows everything). The visible layers are
-	 * meshed as their own schematic so cut faces get real tops; rapid calls collapse to
+	 * meshed with bounds so cut faces get real tops; rapid calls collapse to
 	 * the latest one.
 	 */
 	setLayerView(view: LayerView | null): Promise<void> {
 		this.layers = view && { ...view };
-		const gen = ++this.layerGen;
+		return this.queueLayerPass(++this.layerGen);
+	}
+
+	private queueLayerPass(gen: number): Promise<void> {
+		if (this.layerRun?.gen === gen) return this.layerRun.promise;
 		const run = this.layerChain
 			.catch(() => {})
-			.then(() => (gen === this.layerGen ? this.applyLayers(gen) : undefined));
+			.then(async () => {
+				try {
+					const source = this.source;
+					let applied: LayerSourceVersion | undefined;
+					do {
+						if (gen !== this.layerGen || !this.renderer || !source) return;
+						applied = await this.applyLayers(gen);
+					} while (
+						source === this.source &&
+						(!applied ||
+							applied.wrapper !== source.schematicWrapper ||
+							(this.layers && applied.revision !== source.schematicRevision))
+					);
+				} finally {
+					if (this.layerRun?.gen === gen) this.layerRun = undefined;
+				}
+			});
 		this.layerChain = run;
+		this.layerRun = { gen, promise: run };
 		return run;
 	}
 
-	private async applyLayers(gen: number): Promise<void> {
+	private async applyLayers(gen: number): Promise<LayerSourceVersion | undefined> {
 		const r = this.renderer as any;
 		const source = this.source;
 		if (!r || !source) return;
+		const current = () => gen === this.layerGen && this.source === source;
 		const previous = this.slice;
+		if (previous) await previous.getMeshes();
+		if (!current()) return;
+		this.observeLayerSource(source);
+		const wrapper = source.schematicWrapper;
+		const revision = source.schematicRevision;
+		const valid = () => current() && source.schematicWrapper === wrapper;
 		const range = this.layerRange;
 		let next: any = null;
 		const everything =
 			!this.layers || !range || (!this.layers.single && this.layers.top >= range.max);
-		if (!everything) {
-			const wrapper = source.schematicWrapper;
-			const min = source.getTightBoundsMin();
-			const max = source.getTightBoundsMax();
-			const [bottom, top] = this.visibleY();
-			const sub = new wrapper.constructor();
-			sub.copy_region(wrapper, min[0], bottom, min[2], max[0], top, max[2], 0, 0, 0, []);
-			next = new source.constructor(r, `${source.name} [layers ${gen}]`, sub, {});
-			// a copy left at its original coordinates meshed empty when the slice sat
-			// away from the origin; copy it to 0,0,0 and shift it back into place
-			next.setPosition(
-				source.group.position.clone().add(new THREE.Vector3(min[0], bottom, min[2]))
-			);
-			r.schematicManager.addSchematic(next);
-			await next.whenMeshesReady();
-			if (gen !== this.layerGen || this.source !== source) {
-				await r.schematicManager.removeSchematic(next.id);
-				return;
+		try {
+			if (!everything) {
+				const { min, max } = source.getTightBounds(true);
+				const [bottom, top] = this.visibleY();
+				const build = (this.layerBuild ??= 0) + 1;
+				this.layerBuild = build;
+				next = new source.constructor(r, `${source.name} [layers ${build}]`, wrapper, {
+					layerSourceBounds: {
+						min: [min[0], bottom, min[2]],
+						max: [max[0] + 1, top + 1, max[2] + 1],
+					},
+					rotation: source.group.rotation,
+					scale: source.group.scale,
+					opacity: source.opacity,
+					boundsSource: source,
+				});
+				next.suppressRendering(true);
+				next.setPosition(source.group.position.clone());
+				next.hiddenCells = new Set(source.hiddenCells);
+				r.schematicManager.addSchematic(next, false);
+				await next.whenMeshesReady();
 			}
+			if (previous && valid()) await previous.getMeshes();
+			while (valid() && next?.hasOutdatedMeshes) {
+				const bounds = source.getTightBounds(true);
+				if (!bounds) return;
+				const [bottom, top] = this.visibleY();
+				next.setLayerSourceBounds({
+					min: [bounds.min[0], bottom, bounds.min[2]],
+					max: [bounds.max[0] + 1, top + 1, bounds.max[2] + 1],
+				});
+				await next.refreshOutdatedMeshes();
+			}
+			while (valid() && !next && source.visible && source.hasOutdatedMeshes)
+				await source.refreshOutdatedMeshes();
+			if (!valid() || (!next && this.layers && revision !== source.schematicRevision)) return;
+
+			const applied = { wrapper, revision: source.schematicRevision };
+			previous?.suppressRendering(true);
+			this.slice = next;
+			source.suppressRendering(!!next);
+			next?.suppressRendering(false);
+			this.highlightBlock(null);
+			r.invalidate();
+			if (previous) await r.schematicManager.removeSchematic(previous.id);
+			return applied;
+		} catch (error) {
+			if (valid()) throw error;
+		} finally {
+			if (next && this.slice !== next) await r.schematicManager.removeSchematic(next.id);
 		}
-		this.slice = next;
-		source.group.visible = !next;
-		if (previous) await r.schematicManager.removeSchematic(previous.id);
-		this.highlightBlock(null);
-		r.invalidate();
+	}
+
+	private observeLayerSource(source: any): void {
+		if (source === this.observedSource) return;
+		if (this.refreshLayerListener)
+			this.observedSource?.off("schematicChanged", this.refreshLayerListener);
+		this.observedSource = source;
+		if (!source) return;
+		this.refreshLayerListener ??= () => {
+			if (this.layers)
+				void this.queueLayerPass(this.layerGen).catch((error) => this.options?.onError?.(error));
+		};
+		source.on("schematicChanged", this.refreshLayerListener);
 	}
 
 	/** Block counts of the loaded schematic, most common first (air excluded). */
 	getMaterials(): MaterialCount[] {
-		if (this.materialCache) return this.materialCache;
-		const wrapper = this.schematic?.schematicWrapper;
+		const schematic = this.schematic;
+		if (this.materialCache && this.materialCacheRevision === schematic?.schematicRevision)
+			return this.materialCache;
+		const wrapper = schematic?.schematicWrapper;
 		if (!wrapper) return [];
 		// blocks() allocates an object per block (minutes on a 1M-block build)
 		const source = new SchematicBlocks(wrapper);
@@ -563,6 +663,7 @@ export class SchematicViewer {
 		this.materialCache = [...counts]
 			.map(([id, count]) => ({ id, count }))
 			.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
+		this.materialCacheRevision = schematic.schematicRevision;
 		return this.materialCache;
 	}
 
@@ -585,9 +686,9 @@ export class SchematicViewer {
 	 * the block grid, because the GPU path's geometry can't be raycast by three.js.
 	 */
 	pickBlock(clientX: number, clientY: number): PickedBlock | null {
-		const schematic = this.schematic;
+		const schematic = this.displayedSchematic;
 		const cm = (this.renderer as any)?.cameraManager;
-		if (!schematic || !cm || !this.canvas) return null;
+		if (!schematic || !cm || !this.canvas || this.slice?.hasOutdatedMeshes) return null;
 		const rect = this.canvas.getBoundingClientRect();
 		const ndc = new THREE.Vector2(
 			((clientX - rect.left) / rect.width) * 2 - 1,
@@ -595,33 +696,51 @@ export class SchematicViewer {
 		);
 		const raycaster = new THREE.Raycaster();
 		raycaster.setFromCamera(ndc, cm.activeCamera.camera);
-		const box = this.worldBounds(true);
+		const box = this.localBounds(schematic, true);
 		if (!box) return null;
-		const ray = raycaster.ray;
+		schematic.group.updateWorldMatrix(true, false);
+		const inverse = schematic.group.matrixWorld.clone().invert();
+		const ray = raycaster.ray.applyMatrix4(inverse);
 		const entry = box.containsPoint(ray.origin)
 			? ray.origin.clone()
 			: ray.intersectBox(box, new THREE.Vector3());
 		if (!entry) return null;
 
-		const origin = (schematic.group.position as THREE.Vector3).clone().subScalar(0.5);
-		const p = entry.clone().sub(origin).addScaledVector(ray.direction, 1e-4);
+		const p = entry.addScalar(0.5).addScaledVector(ray.direction, 1e-4);
 		const cell = new THREE.Vector3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
 		const dir = ray.direction;
 		const step = new THREE.Vector3(Math.sign(dir.x), Math.sign(dir.y), Math.sign(dir.z));
 		const delta = new THREE.Vector3(Math.abs(1 / dir.x), Math.abs(1 / dir.y), Math.abs(1 / dir.z));
 		const next = (pos: number, c: number, d: number) => (d > 0 ? c + 1 - pos : pos - c);
 		const tMax = new THREE.Vector3(
-			next(p.x, cell.x, dir.x) * delta.x,
-			next(p.y, cell.y, dir.y) * delta.y,
-			next(p.z, cell.z, dir.z) * delta.z
+			step.x ? next(p.x, cell.x, dir.x) * delta.x : Infinity,
+			step.y ? next(p.y, cell.y, dir.y) * delta.y : Infinity,
+			step.z ? next(p.z, cell.z, dir.z) * delta.z : Infinity
 		);
 		const wrapper = schematic.schematicWrapper;
-		const [low, high] = this.visibleY();
+		const blocks = new SchematicBlocks(wrapper);
+		const revision = schematic.schematicRevision;
+		let cache = this.pickedStates;
+		if (!cache || cache.source !== wrapper || cache.revision !== revision) {
+			cache = { source: wrapper, revision, values: new Map() };
+			this.pickedStates = cache;
+		}
+		const { values } = cache;
+		const memoize = (position: [number, number, number], read: () => string | undefined) => {
+			const key = position.join(",");
+			if (values.has(key)) return values.get(key);
+			if (values.size === 256) values.clear();
+			const state = read();
+			values.set(key, state);
+			return state;
+		};
+		const hiddenCells = schematic.hiddenCells;
 		const size = box.getSize(new THREE.Vector3()).length() + 2;
 		for (let i = 0; i < size * 3; i++) {
-			if (cell.y >= low && cell.y <= high) {
-				const state: string | undefined = wrapper.get_block_string(cell.x, cell.y, cell.z);
-				if (!isAir(state?.split("[")[0])) return this.describeBlock(wrapper, cell, state!);
+			if (!box.containsPoint(cell)) break;
+			if (!hiddenCells?.has(`${cell.x},${cell.y},${cell.z}`)) {
+				const state = blocks.readState(cell.x, cell.y, cell.z, memoize);
+				if (state && !isAir(state.split("[", 1)[0])) return this.describeBlock(blocks, cell, state);
 			}
 			if (tMax.x < tMax.y && tMax.x < tMax.z) {
 				cell.x += step.x;
@@ -637,7 +756,7 @@ export class SchematicViewer {
 		return null;
 	}
 
-	private describeBlock(wrapper: any, cell: THREE.Vector3, state: string): PickedBlock {
+	private describeBlock(blocks: SchematicBlocks, cell: THREE.Vector3, state: string): PickedBlock {
 		const [id, props = ""] = state.replace(/\]$/, "").split("[");
 		const properties: Record<string, string> = {};
 		for (const pair of props.split(",")) {
@@ -646,7 +765,21 @@ export class SchematicViewer {
 		}
 		let blockEntity: unknown;
 		try {
-			blockEntity = wrapper.get_block_entity(cell.x, cell.y, cell.z) ?? undefined;
+			blockEntity = blocks.readBlockEntity(cell.x, cell.y, cell.z, undefined, (position) => {
+				const source = this.displayedSchematic;
+				const wrapper = source.schematicWrapper;
+				const revision = source.schematicRevision;
+				let cache = this.pickedEntities;
+				if (!cache || cache.source !== wrapper || cache.revision !== revision) {
+					cache = {
+						source: wrapper,
+						revision,
+						read: blocks.createBlockEntityReader(),
+					};
+					this.pickedEntities = cache;
+				}
+				return cache.read(position);
+			});
 		} catch {
 			/* no block entity */
 		}
@@ -661,7 +794,7 @@ export class SchematicViewer {
 
 	highlightBlock(position: { x: number; y: number; z: number } | null): void {
 		const renderer = this.renderer as any;
-		const schematic = this.schematic;
+		const schematic = this.displayedSchematic;
 		if (!renderer) return;
 		if (!this.highlight) {
 			const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004));
@@ -671,13 +804,19 @@ export class SchematicViewer {
 			);
 			this.highlight.renderOrder = 999;
 			this.highlight.raycast = () => {};
+			this.highlight.matrixAutoUpdate = false;
 			renderer.sceneManager.scene.add(this.highlight);
 		}
 		this.highlight.visible = !!position && !!schematic;
 		if (position && schematic) {
-			this.highlight.position
-				.set(position.x, position.y, position.z)
-				.add(schematic.group.position as THREE.Vector3);
+			schematic.group.updateWorldMatrix(true, false);
+			this.highlight.parent?.updateWorldMatrix(true, false);
+			this.highlight.matrix
+				.makeTranslation(position.x, position.y, position.z)
+				.premultiply(schematic.group.matrixWorld);
+			if (this.highlight.parent)
+				this.highlight.matrix.premultiply(this.highlight.parent.matrixWorld.clone().invert());
+			this.highlight.matrixWorldNeedsUpdate = true;
 		}
 		renderer.invalidate();
 	}
@@ -718,6 +857,10 @@ export class SchematicViewer {
 	}
 
 	dispose(): void {
+		this.layerGen++;
+		this.observeLayerSource(null);
+		this.pickedEntities = undefined;
+		this.pickedStates = undefined;
 		this.ro?.disconnect();
 		this.view?.dispose();
 		this.grid?.dispose();

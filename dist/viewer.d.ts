@@ -69,12 +69,19 @@ export declare class SchematicViewer {
     private grid;
     private view;
     private materialCache;
+    private materialCacheRevision?;
     private highlight;
     private source;
+    private observedSource;
+    private refreshLayerListener?;
+    private pickedEntities?;
+    private pickedStates?;
     private slice;
     private layers;
     private layerGen;
+    private layerBuild;
     private layerChain;
+    private layerRun?;
     constructor(container: HTMLElement, options?: SchematicViewerOptions);
     private resolveMode;
     /** Create the canvas + renderer. Resolves when ready to load. */
@@ -97,8 +104,10 @@ export declare class SchematicViewer {
     setMode(mode: ViewerMode): Promise<void>;
     private setupNavigation;
     private get schematic();
+    private get displayedSchematic();
     private visibleY;
     private worldBounds;
+    private localBounds;
     private fitGrid;
     get viewMode(): ViewMode;
     setViewMode(mode: ViewMode): void;
@@ -121,11 +130,13 @@ export declare class SchematicViewer {
     get layerView(): LayerView | null;
     /**
      * Show the build layer by layer (null shows everything). The visible layers are
-     * meshed as their own schematic so cut faces get real tops; rapid calls collapse to
+     * meshed with bounds so cut faces get real tops; rapid calls collapse to
      * the latest one.
      */
     setLayerView(view: LayerView | null): Promise<void>;
+    private queueLayerPass;
     private applyLayers;
+    private observeLayerSource;
     /** Block counts of the loaded schematic, most common first (air excluded). */
     getMaterials(): MaterialCount[];
     getInfo(): SchematicInfo | null;

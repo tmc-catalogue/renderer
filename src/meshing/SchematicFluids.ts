@@ -49,9 +49,9 @@ export function buildSchematicFluidMeshes(
 		}
 	};
 
-	if (fluids.some(Boolean)) {
+	if (occupied !== 0 && size.every((side) => side > 0) && fluids.some(Boolean)) {
 		const textures = getTextures();
-		if (occupied === undefined || canMeshDenseVolume(size, occupied)) {
+		if (canMeshDenseVolume(size, occupied ?? size[0] * size[1] * size[2])) {
 			const lookup = createFluidStateLookup(blocks, states, ...size, filter, origin);
 			append(buildFluidMeshes(lookup, ...size, textures), origin);
 		} else {
@@ -66,7 +66,8 @@ export function buildSchematicFluidMeshes(
 				"bottom_up",
 				0,
 				0,
-				0
+				0,
+				filter.bounds
 			);
 			try {
 				while (iterator.has_next()) {

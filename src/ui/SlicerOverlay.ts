@@ -738,9 +738,9 @@ export class SlicerOverlay {
 		const target = this.ensureCurrentSchematic();
 		if (!target) return;
 		this.rebuildDebounced.cancel();
-		target.renderingBounds.enabled = false;
-		target.showRenderingBoundsHelper(false);
-		target.resetRenderingBounds();
+		target.resetRenderingBounds(true);
+		this.helperVisible = false;
+		this.setHelperToggleUI(false);
 		this.applyAxisRanges(target.getFullRenderingBounds());
 	}
 }

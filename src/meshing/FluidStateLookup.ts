@@ -31,7 +31,16 @@ export function createFluidStateLookup(
 	origin: BlockPosition = [0, 0, 0]
 ): GetBlock {
 	return buildFluidStateLookup(states, [sx, sy, sz], filter, origin, (read) => {
-		const iterator = schematic.create_lazy_chunk_iterator(16, 16, 16, "bottom_up", 0, 0, 0);
+		const iterator = schematic.create_lazy_chunk_iterator(
+			16,
+			16,
+			16,
+			"bottom_up",
+			0,
+			0,
+			0,
+			filter.bounds
+		);
 		try {
 			while (iterator.has_next()) {
 				const blocks = iterator.next()?.blocks;

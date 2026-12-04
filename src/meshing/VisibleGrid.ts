@@ -33,7 +33,7 @@ export function extractVisibleGrid(
 		if (!excluded.has(p) && x >= minX && y >= minY && z >= minZ && x < maxX && y < maxY && z < maxZ)
 			grid[((y - oy) * sz + (z - oz)) * sx + (x - ox)] = p + indexOffset;
 	};
-	const iterator = schematic.create_lazy_chunk_iterator(16, 16, 16, "bottom_up", 0, 0, 0);
+	const iterator = schematic.create_lazy_chunk_iterator(16, 16, 16, "bottom_up", 0, 0, 0, bounds);
 	try {
 		while (iterator.has_next()) {
 			const blocks = iterator.next()?.blocks;

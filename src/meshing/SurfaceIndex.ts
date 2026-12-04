@@ -80,7 +80,16 @@ export async function readSurfaceIndex(
 	const index = new SurfaceIndex();
 	const relevant = states.map(isSurfaceBlock);
 	if (!relevant.some(Boolean)) return index;
-	const iterator = schematic.create_lazy_chunk_iterator(16, 16, 16, "bottom_up", 0, 0, 0);
+	const iterator = schematic.create_lazy_chunk_iterator(
+		16,
+		16,
+		16,
+		"bottom_up",
+		0,
+		0,
+		0,
+		filter.bounds
+	);
 	let deadline = performance.now() + 8;
 	const put = (x: number, y: number, z: number, palette: number) => {
 		if (relevant[palette] && surfaceCellVisible(x, y, z, filter))

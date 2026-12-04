@@ -7,8 +7,14 @@ import type { BlockData } from "../types";
 import type { ExportOptions, ExportResult } from "../types/export";
 import { type BlockBounds, type BlockPosition as BlockCoordinates } from "../meshing/SchematicBlocks";
 import { EditableRegionHighlight } from "./highlight/EditableRegionHighlight";
+type GridVolume = {
+    origin: BlockCoordinates;
+    size: BlockCoordinates;
+    occupied?: number;
+};
 export declare class SchematicObject extends EventEmitter {
     private static readonly builderQueues;
+    private static readonly schematicRevisions;
     name: string;
     schematicWrapper: SchematicWrapper;
     private schematicRenderer;
@@ -61,6 +67,16 @@ export declare class SchematicObject extends EventEmitter {
     };
     private meshesReady;
     private multiRegionBounds?;
+    private clippedGridVolume?;
+    private boundsHelperVisible?;
+    private cachedSchematicRevision;
+    private builtSchematicRevision;
+    private cachedSchematicWrapper?;
+    private builtSchematicWrapper?;
+    private renderingSuppressed;
+    private readonly layerView;
+    private layerSourceBounds?;
+    private layerTightBounds?;
     private multipleRegions?;
     private blockEntitiesMap;
     constructor(schematicRenderer: SchematicRenderer, name: string, schematicWrapper: SchematicWrapper, properties?: Partial<{
@@ -70,6 +86,8 @@ export declare class SchematicObject extends EventEmitter {
         opacity: number;
         visible: boolean;
         meshBoundingBox?: [number[], number[]];
+        boundsSource?: SchematicObject;
+        layerSourceBounds?: BlockBounds;
         renderingBounds?: {
             min: THREE.Vector3 | number[];
             max: THREE.Vector3 | number[];
@@ -83,12 +101,26 @@ export declare class SchematicObject extends EventEmitter {
     private setupPropertyWatchers;
     /** Get the schematic size. Multi-region sizes are the span of occupied cells. */
     getDimensions(): BlockCoordinates;
+    private isMultiRegion;
     private hasMultipleRegions;
     private getMultiRegionBounds;
     /** Full bounds in schematic coordinates, with an exclusive maximum. */
     getFullRenderingBounds(): BlockBounds;
+    /** Set a viewer layer's source coordinates. The maximum is exclusive. */
+    setLayerSourceBounds({ min, max }: BlockBounds): void;
+    /** Effective mesh-space crop, including the fixed bounds of a viewer layer. */
+    getMeshRenderingBounds(): SchematicObject["renderingBounds"];
+    /** Convert a mesh-local position to the coordinates accepted by schematic edits. */
+    meshToSchematicPosition(position: THREE.Vector3): THREE.Vector3;
+    private toSourceCell;
     private getGridVolume;
+    private getVisibleGridVolume;
+    private shouldUseBatchedMeshing;
     private invalidateSchematicData;
+    get schematicRevision(): number;
+    get hasOutdatedMeshes(): boolean;
+    private refreshSchematicCaches;
+    private markSchematicChanged;
     /**
      * Get tight dimensions (actual block content, not pre-allocated space)
      * Returns [width, height, length] or [0, 0, 0] if no blocks exist
@@ -104,6 +136,10 @@ export declare class SchematicObject extends EventEmitter {
      * Returns null if no non-air blocks have been placed
      */
     getTightBoundsMax(): [number, number, number] | null;
+    /** Inclusive occupied bounds, including changes made directly through the wrapper. */
+    getTightBounds(cached?: boolean): BlockBounds | null;
+    /** Inclusive occupied bounds in the group's mesh coordinates. */
+    getMeshTightBounds(cached?: boolean): BlockBounds | null;
     /**
      * Display detailed performance monitoring results
      */
@@ -159,7 +195,9 @@ export declare class SchematicObject extends EventEmitter {
      * different palettes from changing the worker's active template mid-build. */
     private withBuilder;
     private reportBuildProgress;
-    buildSchematicMeshes(schematicObject: SchematicObject, chunkDimensions?: any, buildMode?: MeshBuildingMode): Promise<{
+    buildSchematicMeshes(schematicObject: SchematicObject, chunkDimensions?: any, buildMode?: MeshBuildingMode, prepared?: {
+        volume?: GridVolume;
+    }): Promise<{
         meshes: any[];
         chunkMap: Map<string, any[]>;
     }>;
@@ -208,19 +246,21 @@ export declare class SchematicObject extends EventEmitter {
      * templates, two-pass compute (count -> exact alloc -> emit), read back per-category
      * BufferGeometries. Hash-compatible with the batched path's oracle bookkeeping.
      */
-    buildSchematicMeshesGpu(schematicObject: any): Promise<{
+    buildSchematicMeshesGpu(schematicObject: SchematicObject): Promise<{
         meshes: any[];
         chunkMap: Map<string, any[]>;
     }>;
+    private buildGpu;
     /**
      * GPU-pull build: same grid extraction as the GPU path, but emits the 8B/triangle
      * record stream and renders it directly via WebGL2 vertex pulling (gl_VertexID) —
      * zero vertex-data readback. ~10x less data than the vertex path.
      */
-    buildSchematicMeshesGpuPull(schematicObject: any): Promise<{
+    buildSchematicMeshesGpuPull(schematicObject: SchematicObject): Promise<{
         meshes: any[];
         chunkMap: Map<string, any[]>;
     }>;
+    private buildGpuPull;
     /** Dispose cached surface resources even when clipping left no attached meshes. */
     disposeSurfaceResources(): void;
     private prepareSurfaceStates;
@@ -229,16 +269,17 @@ export declare class SchematicObject extends EventEmitter {
     private refreshSurfaceCells;
     private isSurfaceOnlyState;
     private touchesFluid;
+    private createBlockStateReader;
     private refreshFluidSurface;
     /** One shared surface pass for both the GPU-pull and batched CPU paths. */
     private buildFluidSurface;
     /** Shared front half of the GPU build paths: palette precompute + grid extraction. */
     private extractGpuGrid;
-    buildSchematicMeshesBatched(schematicObject: SchematicObject, chunkDimensions?: any): Promise<{
+    buildSchematicMeshesBatched(schematicObject: SchematicObject, chunkDimensions?: any, useCachedBounds?: boolean): Promise<{
         meshes: THREE.Object3D[];
         chunkMap: Map<string, THREE.Object3D[]>;
     }>;
-    buildSchematicMeshesInstanced(schematicObject: SchematicObject): Promise<{
+    buildSchematicMeshesInstanced(schematicObject: SchematicObject, useCachedBounds?: boolean): Promise<{
         meshes: THREE.Object3D[];
         chunkMap: Map<string, THREE.Object3D[]>;
     }>;
@@ -246,6 +287,7 @@ export declare class SchematicObject extends EventEmitter {
      * Creates or updates the rendering bounds helper visualization
      */
     private createRenderingBoundsHelper;
+    private disposeRenderingBoundsHelper;
     /**
      * Sets the rendering bounds for this schematic
      * @param min Minimum coordinates for rendering
@@ -253,6 +295,7 @@ export declare class SchematicObject extends EventEmitter {
      * @param showHelper Whether to show a visual helper for the bounds
      */
     setRenderingBounds(min: THREE.Vector3 | number[], max: THREE.Vector3 | number[], showHelper?: boolean): void;
+    private applyRenderingBounds;
     /**
      * Updates rendering bounds without triggering rebuild - just emits change event
      */
@@ -263,15 +306,17 @@ export declare class SchematicObject extends EventEmitter {
      */
     showRenderingBoundsHelper(visible: boolean): void;
     /**
-     * Resets the rendering bounds to include the full schematic
+     * Resets or disables the adjustable rendering bounds.
      */
-    resetRenderingBounds(): void;
+    resetRenderingBounds(disable?: boolean): void;
     getMeshes(): Promise<THREE.Object3D[]>;
     getChunkObjectsAt(chunkX: number, chunkY: number, chunkZ: number): THREE.Object3D[] | null;
     setChunkObjectsAt(chunkX: number, chunkY: number, chunkZ: number, objects: THREE.Object3D[]): void;
     getChunkMeshAt(chunkX: number, chunkY: number, chunkZ: number): THREE.Mesh[] | null;
     setChunkMeshAt(chunkX: number, chunkY: number, chunkZ: number, meshes: THREE.Mesh[]): void;
     private updateMeshMaterials;
+    suppressRendering(suppressed: boolean): void;
+    private updateGroupVisibility;
     private updateMeshVisibility;
     updateMesh(): Promise<void>;
     private updateMeshNow;
@@ -280,6 +325,7 @@ export declare class SchematicObject extends EventEmitter {
     /** Stop future staging/edit work immediately, then release the settled build. */
     dispose(): Promise<void>;
     rebuildMesh(): Promise<void>;
+    refreshOutdatedMeshes(): Promise<void>;
     private rebuildMeshNow;
     getSchematicWrapper(): SchematicWrapper;
     getRegions(): EditableRegionHighlight[];
@@ -398,7 +444,7 @@ export declare class SchematicObject extends EventEmitter {
         sync: () => Promise<void>;
         executor: import("nucleation").TypedCircuitExecutorWrapper;
     };
-    getBlockEntitiesMap(): Map<string, any>;
+    getBlockEntitiesMap(meshCoordinates?: boolean): Map<string, any>;
     setBlockNoRebuild(position: THREE.Vector3 | number[], blockType: string): Promise<void>;
     setBlockWithNbt(position: THREE.Vector3 | number[], blockType: string, nbtData: Record<string, string>): Promise<void>;
     /**
@@ -420,6 +466,12 @@ export declare class SchematicObject extends EventEmitter {
     unhideAllBlocks(): Promise<boolean>;
     private rebuildAfterEdit;
     getBlock(position: THREE.Vector3 | number[]): string | undefined;
+    getBlockState({ x, y, z }: {
+        x: number;
+        y: number;
+        z: number;
+    }): string | undefined;
+    private readPointState;
     debugBlock(position: THREE.Vector3 | {
         x: number;
         y: number;
@@ -439,7 +491,7 @@ export declare class SchematicObject extends EventEmitter {
     /**
      * Get the world-space bounding box of the schematic's actual block content
      */
-    getTightWorldBox(): THREE.Box3;
+    getTightWorldBox(cached?: boolean): THREE.Box3;
     centerInScene(): void;
     centerInScenePlane(): void;
     setPosition(position: THREE.Vector3 | number[]): void;
@@ -455,4 +507,5 @@ export declare class SchematicObject extends EventEmitter {
      */
     createBoundsControls(): any;
 }
+export {};
 //# sourceMappingURL=SchematicObject.d.ts.map

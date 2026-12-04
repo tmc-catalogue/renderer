@@ -222,7 +222,7 @@ export class ClickInteractionHandler implements Highlight {
 
 			// Emit interactBlock event with schematic data position
 			this.schematicRenderer.eventEmitter.emit("interactBlock", {
-				interactionPosition: schematicDataPosition,
+				interactionPosition: targetSchematic.meshToSchematicPosition(schematicDataPosition),
 				schematicObject: targetSchematic,
 			});
 		}
