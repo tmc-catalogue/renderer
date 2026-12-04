@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import * as THREE from "three";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeAll, describe, expect, it, vi } from "vitest";
 import init, { SchematicWrapper } from "nucleation";
 import { SchematicObject } from "../managers/SchematicObject";
 import { SchematicManager } from "../managers/SchematicManager";
@@ -55,7 +55,7 @@ function readStates(source: SchematicBlocks) {
 
 function scene() {
 	const schematics = new Map<string, SchematicObject>();
-	const renderer = {
+	const rendererStub = {
 		eventEmitter: new EventEmitter(),
 		worldMeshBuilder: {
 			precomputePaletteGeometries: vi.fn(),
@@ -86,7 +86,9 @@ function scene() {
 				schematicManager: { getSchematic: (name: string) => schematics.get(name) },
 			},
 		},
-	} as unknown as SchematicRenderer;
+	};
+	const renderer = rendererStub as unknown as SchematicRenderer &
+		Pick<typeof rendererStub, "schematicManager" | "worldMeshBuilder">;
 	return {
 		renderer,
 		add(name: string, schematic: SchematicWrapper) {
@@ -255,8 +257,8 @@ describe("real multi-region schematics", () => {
 		schematic.set_block_in_region("high", 512, 512, 512, "minecraft:water");
 		schematic.set_block_in_region("high", 512, 512, 512, "minecraft:cave_air");
 		schematic.set_block_in_region("low", -512, -512, -512, "minecraft:void_air");
-		expect(schematic.get_palette_from_region("high").map(({ name }) => name)).toContain(
-			"minecraft:water"
+		expect(schematic.get_palette_from_region("high")).toContainEqual(
+			expect.objectContaining({ name: "minecraft:water" })
 		);
 		const object = scene().add("empty", schematic);
 		expect(object.getDimensions()).toEqual([0, 0, 0]);
@@ -820,6 +822,7 @@ describe("real multi-region schematics", () => {
 		const names = schematic.get_region_names();
 		expect(names).toHaveLength(3);
 		const edited = names.find((name) => name.startsWith("Renderer"));
+		assert.isDefined(edited, "Expected a renderer-managed region");
 		expect(schematic.get_region_bounding_box(edited)).toEqual({
 			min: [4096, 1, 4096],
 			max: [4111, 1, 4111],
