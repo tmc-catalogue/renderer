@@ -1,4 +1,4 @@
-import type { SchematicWrapper } from "../nucleationExports";
+import type { SchematicBlocks } from "./SchematicBlocks";
 import type { FluidStateFilter } from "./FluidStateLookup";
 import { isSurfaceBlock } from "./ConnectedGlass";
 
@@ -73,7 +73,7 @@ export function affectedSurfaceSections(
 }
 
 export async function readSurfaceIndex(
-	schematic: Pick<SchematicWrapper, "create_lazy_chunk_iterator">,
+	schematic: Pick<SchematicBlocks, "create_lazy_chunk_iterator">,
 	states: readonly string[],
 	filter: FluidStateFilter
 ): Promise<SurfaceIndex> {

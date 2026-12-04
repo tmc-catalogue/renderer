@@ -77,7 +77,7 @@ function buildableSchematic() {
 	object.schematicRenderer.options.meshBuildingMode = "batched";
 	object.worldMeshBuilder.buildSignMeshes = vi.fn(async () => []);
 	const states = ["minecraft:end_portal", "minecraft:glass"];
-	vi.spyOn(object, "getPalettes").mockReturnValue({ default: states.map((name) => ({ name })) });
+	object.schematicWrapper.get_all_palettes = () => ({ default: states.map((name) => ({ name })) });
 	object.schematicWrapper.create_lazy_chunk_iterator = () => {
 		let done = false;
 		return {
@@ -115,7 +115,7 @@ describe("incremental chunk edits", () => {
 		object.schematicRenderer.options.meshBuildingMode = "incremental";
 		object.chunkDimensions = { chunkWidth: 16, chunkHeight: 8, chunkLength: 4 };
 		object.chunkMeshes = new Map();
-		vi.spyOn(object, "getPalettes").mockReturnValue({ default: [] });
+		object.schematicWrapper.get_all_palettes = vi.fn(() => ({ default: [] }));
 		const chunkReads = vi.fn(() => ({ blocks: new Int32Array([0, 0, 0, 1]), entities: [] }));
 		const apronReads = vi.fn((x: number, y: number, z: number) =>
 			x === -1 && y === 0 && z === 0 ? [[-1, 1, 1, 1]] : []

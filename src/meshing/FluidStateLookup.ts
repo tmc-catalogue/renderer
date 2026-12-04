@@ -1,7 +1,7 @@
-import type { SchematicWrapper } from "../nucleationExports";
+import type { BlockPosition, SchematicBlocks } from "./SchematicBlocks";
 import type { GetBlock } from "./WaterMesher";
 
-interface PaletteEntry {
+export interface PaletteEntry {
 	name?: string;
 	Name?: string;
 	properties?: Record<string, string>;
@@ -29,12 +29,13 @@ export function fluidPaletteStates(palette: readonly PaletteEntry[]): string[] {
 
 /** Build the fluid scan's lookup with chunk-level WASM calls, never per-cell wrappers. */
 export function createFluidStateLookup(
-	schematic: Pick<SchematicWrapper, "create_lazy_chunk_iterator">,
+	schematic: Pick<SchematicBlocks, "create_lazy_chunk_iterator">,
 	states: readonly string[],
 	sx: number,
 	sy: number,
 	sz: number,
-	{ bounds, hiddenCells }: FluidStateFilter = {}
+	{ bounds, hiddenCells }: FluidStateFilter = {},
+	[ox, oy, oz]: BlockPosition = [0, 0, 0]
 ): GetBlock {
 	// Zero means missing/air, independently of where air appears in the palette.
 	// Most palettes fit in one or two bytes per cell; large palettes retain full indices.
@@ -43,7 +44,7 @@ export function createFluidStateLookup(
 	const inside = (x: number, y: number, z: number) =>
 		x >= 0 && y >= 0 && z >= 0 && x < sx && y < sy && z < sz;
 	const put = (x: number, y: number, z: number, index: number) => {
-		if (!inside(x, y, z) || index < 0 || index >= states.length) return;
+		if (index < 0 || index >= states.length) return;
 		if (
 			bounds?.enabled &&
 			(x < bounds.min.x ||
@@ -54,7 +55,10 @@ export function createFluidStateLookup(
 				z >= bounds.max.z)
 		)
 			return;
-		grid[(y * sz + z) * sx + x] = index + 1;
+		const gx = x - ox,
+			gy = y - oy,
+			gz = z - oz;
+		if (inside(gx, gy, gz)) grid[(gy * sz + gz) * sx + gx] = index + 1;
 	};
 	const iterator = schematic.create_lazy_chunk_iterator(16, 16, 16, "bottom_up", 0, 0, 0);
 	try {
@@ -75,7 +79,7 @@ export function createFluidStateLookup(
 	// Filter hidden cells once, instead of allocating a coordinate string per scanned cell.
 	for (const cell of hiddenCells ?? []) {
 		const [x, y, z] = cell.split(",").map(Number);
-		if (inside(x, y, z)) grid[(y * sz + z) * sx + x] = 0;
+		if (inside(x - ox, y - oy, z - oz)) grid[((y - oy) * sz + (z - oz)) * sx + (x - ox)] = 0;
 	}
 	return (x, y, z) => (inside(x, y, z) ? states[grid[(y * sz + z) * sx + x] - 1] || "" : "");
 }

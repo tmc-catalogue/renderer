@@ -1,4 +1,5 @@
 import type { FluidStateFilter } from "./FluidStateLookup";
+import type { BlockPosition } from "./SchematicBlocks";
 
 /** Extract the same half-open, cell-aligned volume used by the surface passes.
  * Zero is reserved by the GPU mesher; remap palette indices if zero isn't air. */
@@ -8,7 +9,8 @@ export function extractVisibleGrid(
 	sx: number,
 	sy: number,
 	sz: number,
-	{ bounds, hiddenCells }: FluidStateFilter = {}
+	{ bounds, hiddenCells }: FluidStateFilter = {},
+	[ox, oy, oz]: BlockPosition = [0, 0, 0]
 ): { grid: Uint32Array; indexOffset: number } {
 	const excluded = new Set<number>();
 	palette.forEach((entry, i) => {
@@ -21,15 +23,15 @@ export function extractVisibleGrid(
 	});
 	const indexOffset = excluded.has(0) ? 0 : 1;
 	const grid = new Uint32Array(sx * sy * sz);
-	const minX = bounds?.enabled ? Math.max(0, bounds.min.x) : 0;
-	const minY = bounds?.enabled ? Math.max(0, bounds.min.y) : 0;
-	const minZ = bounds?.enabled ? Math.max(0, bounds.min.z) : 0;
-	const maxX = bounds?.enabled ? Math.min(sx, bounds.max.x) : sx;
-	const maxY = bounds?.enabled ? Math.min(sy, bounds.max.y) : sy;
-	const maxZ = bounds?.enabled ? Math.min(sz, bounds.max.z) : sz;
+	const minX = bounds?.enabled ? Math.max(ox, bounds.min.x) : ox;
+	const minY = bounds?.enabled ? Math.max(oy, bounds.min.y) : oy;
+	const minZ = bounds?.enabled ? Math.max(oz, bounds.min.z) : oz;
+	const maxX = bounds?.enabled ? Math.min(ox + sx, bounds.max.x) : ox + sx;
+	const maxY = bounds?.enabled ? Math.min(oy + sy, bounds.max.y) : oy + sy;
+	const maxZ = bounds?.enabled ? Math.min(oz + sz, bounds.max.z) : oz + sz;
 	const put = (x: number, y: number, z: number, p: number) => {
 		if (!excluded.has(p) && x >= minX && y >= minY && z >= minZ && x < maxX && y < maxY && z < maxZ)
-			grid[(y * sz + z) * sx + x] = p + indexOffset;
+			grid[((y - oy) * sz + (z - oz)) * sx + (x - ox)] = p + indexOffset;
 	};
 	const iterator = schematic.create_lazy_chunk_iterator(16, 16, 16, "bottom_up", 0, 0, 0);
 	try {
@@ -47,7 +49,10 @@ export function extractVisibleGrid(
 	}
 	// Sparse edits: avoid building a string key for every cell of a large volume.
 	for (const key of hiddenCells ?? []) {
-		const [x, y, z] = key.split(",").map(Number);
+		const [wx, wy, wz] = key.split(",").map(Number);
+		const x = wx - ox,
+			y = wy - oy,
+			z = wz - oz;
 		if (x >= 0 && y >= 0 && z >= 0 && x < sx && y < sy && z < sz) grid[(y * sz + z) * sx + x] = 0;
 	}
 	return { grid, indexOffset };

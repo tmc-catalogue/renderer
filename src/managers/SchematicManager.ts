@@ -528,7 +528,7 @@ export class SchematicManager {
 		const maxDimensions = new THREE.Vector3();
 		const schematics = this.getAllSchematics();
 		for (const schematic of schematics) {
-			const dimensions = schematic.schematicWrapper.get_dimensions();
+			const dimensions = schematic.getDimensions();
 			maxDimensions.max(new THREE.Vector3(dimensions[0], dimensions[1], dimensions[2]));
 		}
 		return maxDimensions;
@@ -547,7 +547,7 @@ export class SchematicManager {
 			const tightDimensions = schematic.getTightDimensions();
 			// Fall back to allocated dimensions if tight bounds are empty (no blocks)
 			if (tightDimensions[0] === 0 && tightDimensions[1] === 0 && tightDimensions[2] === 0) {
-				const dimensions = schematic.schematicWrapper.get_dimensions();
+				const dimensions = schematic.getDimensions();
 				maxDimensions.max(new THREE.Vector3(dimensions[0], dimensions[1], dimensions[2]));
 			} else {
 				maxDimensions.max(

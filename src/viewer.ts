@@ -9,6 +9,7 @@
 //	viewer.dispose();
 import * as THREE from "three";
 import { SchematicRenderer } from "./SchematicRenderer";
+import { SchematicBlocks } from "./meshing/SchematicBlocks";
 import { FloorGrid } from "./viewer/FloorGrid";
 import { ViewController, type ViewMode } from "./viewer/ViewController";
 
@@ -516,8 +517,8 @@ export class SchematicViewer {
 			!this.layers || !range || (!this.layers.single && this.layers.top >= range.max);
 		if (!everything) {
 			const wrapper = source.schematicWrapper;
-			const min = wrapper.get_tight_bounds_min();
-			const max = wrapper.get_tight_bounds_max();
+			const min = source.getTightBoundsMin();
+			const max = source.getTightBoundsMax();
 			const [bottom, top] = this.visibleY();
 			const sub = new wrapper.constructor();
 			sub.copy_region(wrapper, min[0], bottom, min[2], max[0], top, max[2], 0, 0, 0, []);
@@ -547,15 +548,15 @@ export class SchematicViewer {
 		const wrapper = this.schematic?.schematicWrapper;
 		if (!wrapper) return [];
 		// blocks() allocates an object per block (minutes on a 1M-block build)
-		const palette: { name: string }[] = wrapper.get_palette();
+		const source = new SchematicBlocks(wrapper);
 		const perIndex = new Map<number, number>();
-		for (const entry of wrapper.blocks_indices() as number[][]) {
-			perIndex.set(entry[3], (perIndex.get(entry[3]) ?? 0) + 1);
+		for (const [, , , index] of source.remap(wrapper.blocks_indices())) {
+			perIndex.set(index, (perIndex.get(index) ?? 0) + 1);
 		}
 		const counts = new Map<string, number>();
 		for (const [index, count] of perIndex) {
-			const id = palette[index]?.name;
-			if (isAir(id)) continue;
+			const id = source.palette[index]?.name ?? source.palette[index]?.Name;
+			if (!id || isAir(id)) continue;
 			counts.set(id, (counts.get(id) ?? 0) + count);
 		}
 		this.materialCache = [...counts]

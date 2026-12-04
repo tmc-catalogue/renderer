@@ -23,6 +23,7 @@ import { GPUCapabilityManager } from "./gpu/GPUCapabilityManager";
 import { ComputeMeshBuilder } from "./gpu/ComputeMeshBuilder";
 import { getSharedMemoryPool, SharedMemoryPool } from "./workers/SharedMemoryManager";
 import { isSurfaceBlock } from "./meshing/ConnectedGlass";
+import { SchematicBlocks } from "./meshing/SchematicBlocks";
 
 export const INVISIBLE_BLOCKS = new Set([
 	"minecraft:air",
@@ -2025,7 +2026,8 @@ export class WorldMeshBuilder {
 
 		const schematic = schematicObject.schematicWrapper;
 
-		const allBlockIndices = schematic.blocks_indices();
+		const source = new SchematicBlocks(schematic);
+		const allBlockIndices = source.remap(schematic.blocks_indices());
 
 		const allBlocks: Array<{
 			x: number;

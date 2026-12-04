@@ -1108,7 +1108,7 @@ export class SchematicRenderer {
 			return null;
 		}
 
-		return Array.from(schematic.schematicWrapper.get_dimensions());
+		return [...schematic.getDimensions()];
 	}
 
 	/**

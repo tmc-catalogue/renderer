@@ -36,6 +36,13 @@ import {
 } from "../meshing/SurfaceIndex";
 import { buildEndPortalMesh, makeEndPortalMaterial } from "../meshing/EndPortal";
 import { fluidPaletteStates } from "../meshing/FluidStateLookup";
+import {
+	SchematicBlocks,
+	hasMultipleRegions,
+	readMultiRegionBounds,
+	type IndexedBlock,
+	type BlockPosition as BlockCoordinates,
+} from "../meshing/SchematicBlocks";
 import { bakeStaticModelParts } from "../meshing/StaticModelParts";
 import { extractVisibleGrid } from "../meshing/VisibleGrid";
 import { applySchematicOpacity, type MaterialState } from "../meshing/SchematicMaterials";
@@ -145,7 +152,8 @@ export class SchematicObject extends EventEmitter {
 	private meshesReady: Promise<void>;
 
 	// Cache for dimensions to avoid repeated calls
-	private _cachedDimensions: [number, number, number] | null = null;
+	private _cachedDimensions: BlockCoordinates | null = null;
+	private multiRegionBounds?: ReturnType<typeof readMultiRegionBounds>;
 	private blockEntitiesMap: Map<string, any> | null = null;
 
 	constructor(
@@ -264,13 +272,12 @@ export class SchematicObject extends EventEmitter {
 
 		// Initialize rendering bounds to the full schematic dimensions
 		// But they are disabled by default (they won't be used for culling unless explicitly enabled)
+		const regionBounds = this.getMultiRegionBounds();
 		this.renderingBounds = {
-			min: new THREE.Vector3(0, 0, 0),
-			max: new THREE.Vector3(
-				schematicDimensions[0],
-				schematicDimensions[1],
-				schematicDimensions[2]
-			),
+			min: new THREE.Vector3(...(regionBounds?.min ?? [0, 0, 0])),
+			max: regionBounds
+				? new THREE.Vector3(...regionBounds.max).addScalar(1)
+				: new THREE.Vector3(...schematicDimensions),
 			enabled: false, // Disabled by default
 		};
 
@@ -458,10 +465,29 @@ export class SchematicObject extends EventEmitter {
 	 */
 	public getDimensions(): [number, number, number] {
 		if (!this._cachedDimensions) {
-			const dimensions = this.schematicWrapper.get_dimensions();
+			const dimensions = this.getMultiRegionBounds()
+				? this.getTightDimensions()
+				: this.schematicWrapper.get_dimensions();
 			this._cachedDimensions = [dimensions[0], dimensions[1], dimensions[2]];
 		}
 		return this._cachedDimensions;
+	}
+
+	private getMultiRegionBounds() {
+		if (this.multiRegionBounds === undefined) {
+			this.multiRegionBounds = hasMultipleRegions(this.schematicWrapper)
+				? readMultiRegionBounds(this.schematicWrapper)
+				: null;
+		}
+		return this.multiRegionBounds;
+	}
+
+	private getGridVolume(): { origin: BlockCoordinates; size: BlockCoordinates } {
+		const regionBounds = this.getMultiRegionBounds();
+		return {
+			origin: regionBounds?.min ?? [0, 0, 0],
+			size: this.getDimensions(),
+		};
 	}
 
 	/**
@@ -469,6 +495,11 @@ export class SchematicObject extends EventEmitter {
 	 * Returns [width, height, length] or [0, 0, 0] if no blocks exist
 	 */
 	public getTightDimensions(): [number, number, number] {
+		const regionBounds = this.getMultiRegionBounds();
+		if (regionBounds) {
+			const { min, max } = regionBounds;
+			return [max[0] - min[0] + 1, max[1] - min[1] + 1, max[2] - min[2] + 1];
+		}
 		const dimensions = this.schematicWrapper.get_tight_dimensions();
 		return [dimensions[0], dimensions[1], dimensions[2]];
 	}
@@ -478,7 +509,7 @@ export class SchematicObject extends EventEmitter {
 	 * Returns null if no non-air blocks have been placed
 	 */
 	public getTightBoundsMin(): [number, number, number] | null {
-		const min = this.schematicWrapper.get_tight_bounds_min();
+		const min = this.getMultiRegionBounds()?.min ?? this.schematicWrapper.get_tight_bounds_min();
 		if (!min) return null;
 		return [min[0], min[1], min[2]];
 	}
@@ -488,7 +519,7 @@ export class SchematicObject extends EventEmitter {
 	 * Returns null if no non-air blocks have been placed
 	 */
 	public getTightBoundsMax(): [number, number, number] | null {
-		const max = this.schematicWrapper.get_tight_bounds_max();
+		const max = this.getMultiRegionBounds()?.max ?? this.schematicWrapper.get_tight_bounds_max();
 		if (!max) return null;
 		return [max[0], max[1], max[2]];
 	}
@@ -992,15 +1023,15 @@ export class SchematicObject extends EventEmitter {
 		// STEP 1: Initialize pipeline
 		this.reportBuildProgress("Initializing pipeline...", 0.05);
 
-		const palettes = this.getPalettes(schematic);
+		const blocks = new SchematicBlocks(schematic);
 		performanceMonitor.startOperation("Palette Precomputation");
-		await this.worldMeshBuilder.precomputePaletteGeometries(palettes.default, true);
+		await this.worldMeshBuilder.precomputePaletteGeometries(blocks.palette, true);
 		performanceMonitor.endOperation("Palette Precomputation");
 
 		this.reportBuildProgress("Creating chunk iterator...", 0.1);
 
 		performanceMonitor.startOperation("Chunk Iterator Creation");
-		const iterator = schematic.create_lazy_chunk_iterator(
+		const iterator = blocks.create_lazy_chunk_iterator(
 			chunkDimensions.chunkWidth,
 			chunkDimensions.chunkHeight,
 			chunkDimensions.chunkLength,
@@ -1306,14 +1337,14 @@ export class SchematicObject extends EventEmitter {
 		const schematic = schematicObject.schematicWrapper;
 
 		// Initialize pipeline
-		const palettes = this.getPalettes(schematic);
-		await this.worldMeshBuilder.precomputePaletteGeometries(palettes.default, true);
+		const blocks = new SchematicBlocks(schematic);
+		await this.worldMeshBuilder.precomputePaletteGeometries(blocks.palette, true);
 
 		// CRITICAL: Wait for JSZip's async postMessage queue to drain
 		// JSZip uses setImmediate (via postMessage) which continues after await returns
 		await new Promise((resolve) => setTimeout(resolve, 100));
 
-		const iterator = schematic.create_lazy_chunk_iterator(
+		const iterator = blocks.create_lazy_chunk_iterator(
 			chunkDimensions.chunkWidth,
 			chunkDimensions.chunkHeight,
 			chunkDimensions.chunkLength,
@@ -1607,19 +1638,24 @@ export class SchematicObject extends EventEmitter {
 	): Promise<{ meshes: any[]; chunkMap: Map<string, any[]> }> {
 		const t0 = performance.now();
 		const schematic = schematicObject.schematicWrapper;
-		const dimsArr = schematic.get_dimensions();
-		const sx = dimsArr[0],
-			sy = dimsArr[1],
-			sz = dimsArr[2];
+		const {
+			origin,
+			size: [sx, sy, sz],
+		} = this.getGridVolume();
 
 		// STEP 1 (same as other modes): palette precompute populates paletteCache
-		const palettes = this.getPalettes(schematic);
-		await this.worldMeshBuilder.precomputePaletteGeometries(palettes.default, true);
+		const blocks = new SchematicBlocks(schematic);
+		await this.worldMeshBuilder.precomputePaletteGeometries(blocks.palette, true);
 
-		const { grid, indexOffset } = extractVisibleGrid(schematic, palettes.default, sx, sy, sz, {
-			bounds: schematicObject.renderingBounds,
-			hiddenCells: this.hiddenCells,
-		});
+		const { grid, indexOffset } = extractVisibleGrid(
+			blocks,
+			blocks.palette,
+			sx,
+			sy,
+			sz,
+			{ bounds: schematicObject.renderingBounds, hiddenCells: this.hiddenCells },
+			origin
+		);
 		this.gpuBuilt = true;
 
 		const tGrid = performance.now() - t0;
@@ -1643,6 +1679,7 @@ export class SchematicObject extends EventEmitter {
 			: paletteData;
 		const meshes = await builder.buildMeshes(grid, sx, sy, sz, remapped, () => materials);
 		for (const m of meshes) {
+			m.position.set(...origin);
 			this.applyPropertiesToObjects([m]);
 			// static meshes: freeze matrix updates (parent transforms still move them)
 			m.matrixAutoUpdate = false;
@@ -1668,7 +1705,7 @@ export class SchematicObject extends EventEmitter {
 		// reuse the GPU path's extraction up to the build, then swap the builder call
 		this.reportBuildProgress("Reading blocks...", 0.1);
 		const gpuResult = await this.extractGpuGrid(schematicObject, true);
-		const { builder, paletteData, materials, grid, sx, sy, sz } = gpuResult;
+		const { builder, paletteData, materials, grid, sx, sy, sz, origin } = gpuResult;
 		const { withoutFluidGeometry } = await import("../meshing/FluidGeometry");
 		let entityCells = gpuResult.entityCells;
 		this.reportBuildProgress("Meshing on the GPU...", 0.4);
@@ -1680,6 +1717,10 @@ export class SchematicObject extends EventEmitter {
 			withoutFluidGeometry(paletteData),
 			() => materials
 		);
+		for (const mesh of meshes) {
+			mesh.position.set(...origin);
+			mesh.updateMatrix();
+		}
 		this.reportBuildProgress("Building fluids and entities...", 0.8);
 		meshes.push(...(await this.buildFluidSurface(schematicObject)));
 		// ===== entity fallback — astra-written bake normalization (no runtime matrices) =====
@@ -1863,8 +1904,8 @@ export class SchematicObject extends EventEmitter {
 
 	private async buildTransparentSurfaces(schematicObject: SchematicObject): Promise<THREE.Mesh[]> {
 		this.disposeSurfaceResources();
-		const states = fluidPaletteStates(this.getPalettes(schematicObject.schematicWrapper).default);
-		this.surfaceIndex = await readSurfaceIndex(schematicObject.schematicWrapper, states, {
+		const blocks = new SchematicBlocks(schematicObject.schematicWrapper);
+		this.surfaceIndex = await readSurfaceIndex(blocks, fluidPaletteStates(blocks.palette), {
 			bounds: schematicObject.renderingBounds,
 			hiddenCells: this.hiddenCells,
 		});
@@ -1916,19 +1957,22 @@ export class SchematicObject extends EventEmitter {
 	private async touchesFluid(positions: readonly THREE.Vector3[]): Promise<boolean> {
 		const { hasFluid } = await import("../meshing/WaterMesher");
 		if (!this.meshes.some((mesh) => mesh.userData.fluidMesh)) return false;
+		const regionBounds = this.getMultiRegionBounds();
 		const dims = this.schematicWrapper.get_dimensions?.();
+		const min = regionBounds?.min ?? [0, 0, 0];
+		const max = regionBounds?.max ?? (dims && [dims[0] - 1, dims[1] - 1, dims[2] - 1]);
 		for (const { x, y, z } of positions)
 			for (let dy = -1; dy <= 1; dy++)
 				for (let dz = -1; dz <= 1; dz++)
 					for (let dx = -1; dx <= 1; dx++) {
 						if (
-							dims &&
-							(x + dx < 0 ||
-								y + dy < 0 ||
-								z + dz < 0 ||
-								x + dx >= dims[0] ||
-								y + dy >= dims[1] ||
-								z + dz >= dims[2])
+							max &&
+							(x + dx < min[0] ||
+								y + dy < min[1] ||
+								z + dz < min[2] ||
+								x + dx > max[0] ||
+								y + dy > max[1] ||
+								z + dz > max[2])
 						)
 							continue;
 						if (hasFluid(this.schematicWrapper.get_block_string(x + dx, y + dy, z + dz) || ""))
@@ -1961,15 +2005,17 @@ export class SchematicObject extends EventEmitter {
 		this.bubbleMesh = null;
 		try {
 			const { buildFluidMeshes, hasFluid } = await import("../meshing/WaterMesher");
-			const { fluidPaletteStates, createFluidStateLookup } =
-				await import("../meshing/FluidStateLookup");
-			const palette = this.getPalettes(schematicObject.schematicWrapper).default;
-			const states = fluidPaletteStates(palette);
+			const { createFluidStateLookup } = await import("../meshing/FluidStateLookup");
+			const blocks = new SchematicBlocks(schematicObject.schematicWrapper);
+			const states = fluidPaletteStates(blocks.palette);
 			if (!states.some(hasFluid)) return [];
-			const [sx, sy, sz] = schematicObject.schematicWrapper.get_dimensions();
+			const {
+				origin,
+				size: [sx, sy, sz],
+			} = this.getGridVolume();
 			const textures = this.schematicRenderer.cubane.getAssetLoader().getFluidTextures();
 			const getBlock = createFluidStateLookup(
-				schematicObject.schematicWrapper,
+				blocks,
 				states,
 				sx,
 				sy,
@@ -1977,22 +2023,21 @@ export class SchematicObject extends EventEmitter {
 				{
 					bounds: schematicObject.renderingBounds,
 					hiddenCells: this.hiddenCells,
-				}
+				},
+				origin
 			);
 			const fluid = buildFluidMeshes(getBlock, sx, sy, sz, textures);
-			for (const fm of fluid.meshes) {
-				fm.userData.fluidMesh = true;
-			}
 			if (fluid.bubbleCells.length) {
 				const { buildBubbleMesh } = await import("../meshing/BubbleColumns");
 				const texture = await this.schematicRenderer.cubane
 					.getAssetLoader()
 					.getTexture("particle/bubble");
 				this.bubbleMesh = buildBubbleMesh(fluid.bubbleCells, texture);
-				if (this.bubbleMesh) {
-					this.bubbleMesh.userData.fluidMesh = true;
-					fluid.meshes.push(this.bubbleMesh);
-				}
+				if (this.bubbleMesh) fluid.meshes.push(this.bubbleMesh);
+			}
+			for (const mesh of fluid.meshes) {
+				mesh.userData.fluidMesh = true;
+				mesh.position.set(...origin);
 			}
 			console.log(
 				`[FluidMesh] ${fluid.cells.toLocaleString()} fluid cells → ${fluid.meshes.length} meshes in ${fluid.ms.toFixed(0)}ms`
@@ -2016,19 +2061,25 @@ export class SchematicObject extends EventEmitter {
 		sx: number;
 		sy: number;
 		sz: number;
+		origin: BlockCoordinates;
 		entityCells: Array<{ x: number; y: number; z: number; block: string; axis?: [number, number] }>;
 	}> {
 		const schematic = schematicObject.schematicWrapper;
-		const dimsArr = schematic.get_dimensions();
-		const sx = dimsArr[0],
-			sy = dimsArr[1],
-			sz = dimsArr[2];
-		const palettes = this.getPalettes(schematic);
-		await this.worldMeshBuilder.precomputePaletteGeometries(palettes.default, fluidSurface);
-		const { grid, indexOffset } = extractVisibleGrid(schematic, palettes.default, sx, sy, sz, {
-			bounds: schematicObject.renderingBounds,
-			hiddenCells: this.hiddenCells,
-		});
+		const {
+			origin,
+			size: [sx, sy, sz],
+		} = this.getGridVolume();
+		const blocks = new SchematicBlocks(schematic);
+		await this.worldMeshBuilder.precomputePaletteGeometries(blocks.palette, fluidSurface);
+		const { grid, indexOffset } = extractVisibleGrid(
+			blocks,
+			blocks.palette,
+			sx,
+			sy,
+			sz,
+			{ bounds: schematicObject.renderingBounds, hiddenCells: this.hiddenCells },
+			origin
+		);
 		this.gpuBuilt = true;
 		const wmb: any = this.worldMeshBuilder;
 		const rawPaletteData = wmb.paletteCache?.paletteGeometryData;
@@ -2052,10 +2103,10 @@ export class SchematicObject extends EventEmitter {
 		const ENTITY_FAMILY =
 			/minecraft:(trapped_chest|ender_chest|chest|(?:waxed_)?(?:(?:exposed|weathered|oxidized)_)?copper_chest|(?:waxed_)?(?:(?:exposed|weathered|oxidized)_)?copper_golem_statue|firefly_bush|(?:potted_)?open_eyeblossom|redstone_wire|kelp|kelp_plant|seagrass|tall_seagrass)(\[|\s|$)/;
 		const entityPalette = new Set<number>();
-		(palettes.default || []).forEach((e: any, i: number) => {
+		(blocks.palette || []).forEach((e: any, i: number) => {
 			if (ENTITY_FAMILY.test(e?.name || e?.Name || "")) entityPalette.add(i + indexOffset);
 		});
-		const fullStates = fluidPaletteStates(palettes.default);
+		const fullStates = fluidPaletteStates(blocks.palette);
 		let entityCells: Array<{ x: number; y: number; z: number; block: string }> = [];
 		if (entityPalette.size > 0) {
 			for (let y = 0; y < sy; y++)
@@ -2067,12 +2118,16 @@ export class SchematicObject extends EventEmitter {
 						// FULL blockstate (astra): facing/connectivity/power select different
 						// models & rotations — the bare name renders wrong shapes and no facing.
 						// get_block returns name-only; get_block_with_properties carries state.
-						const full = fullStates[p - indexOffset] || schematic.get_block_string?.(x, y, z) || "";
-						entityCells.push({ x, y, z, block: full });
+						const wx = x + origin[0],
+							wy = y + origin[1],
+							wz = z + origin[2];
+						const full =
+							fullStates[p - indexOffset] || schematic.get_block_string?.(wx, wy, wz) || "";
+						entityCells.push({ x: wx, y: wy, z: wz, block: full });
 						grid[gi] = 0;
 					}
 		}
-		return { builder, paletteData, materials, grid, sx, sy, sz, entityCells };
+		return { builder, paletteData, materials, grid, sx, sy, sz, origin, entityCells };
 	}
 
 	public async buildSchematicMeshesBatched(
@@ -2093,9 +2148,9 @@ export class SchematicObject extends EventEmitter {
 		// STEP 1: Initialize pipeline
 		this.reportBuildProgress("Initializing batched pipeline...", 0.05);
 
-		const palettes = this.getPalettes(schematic);
+		const blocks = new SchematicBlocks(schematic);
 		performanceMonitor.startOperation("Palette Precomputation");
-		await this.worldMeshBuilder.precomputePaletteGeometries(palettes.default, true);
+		await this.worldMeshBuilder.precomputePaletteGeometries(blocks.palette, true);
 		performanceMonitor.endOperation("Palette Precomputation");
 
 		console.log(`[PhaseTiming] palette+t0: ${(performance.now() - __pt).toFixed(0)}ms`);
@@ -2104,7 +2159,7 @@ export class SchematicObject extends EventEmitter {
 		this.reportBuildProgress("Creating chunk iterator...", 0.1);
 
 		performanceMonitor.startOperation("Chunk Iterator Creation");
-		const iterator = schematic.create_lazy_chunk_iterator(
+		const iterator = blocks.create_lazy_chunk_iterator(
 			chunkDimensions.chunkWidth,
 			chunkDimensions.chunkHeight,
 			chunkDimensions.chunkLength,
@@ -2235,7 +2290,7 @@ export class SchematicObject extends EventEmitter {
 		// frame meant hundreds of full renders on big builds (12s+); grow the batch while
 		// frames stay cheap and shrink it when an upload frame runs long.
 		let perFrame = 2;
-		for (let i = 0; i < batchedMeshes.length;) {
+		for (let i = 0; i < batchedMeshes.length; ) {
 			const end = Math.min(i + perFrame, batchedMeshes.length);
 			for (; i < end; i++) this.group.add(batchedMeshes[i]);
 			const t0 = performance.now();
@@ -2289,7 +2344,7 @@ export class SchematicObject extends EventEmitter {
 
 		// Initialize instanced rendering
 		await this.worldMeshBuilder.precomputePaletteGeometries(
-			this.getPalettes(this.schematicWrapper).default,
+			new SchematicBlocks(this.schematicWrapper).palette,
 			true
 		);
 
@@ -2547,6 +2602,8 @@ export class SchematicObject extends EventEmitter {
 
 	private async rebuildMeshNow() {
 		performanceMonitor.startOperation(`rebuildMesh-${this.name}`);
+		this._cachedDimensions = null;
+		this.multiRegionBounds = undefined;
 
 		// Show progress bar if enabled in renderer options
 		const renderer = this.sceneManager?.schematicRenderer;
@@ -2950,23 +3007,6 @@ export class SchematicObject extends EventEmitter {
 		};
 	}
 
-	private getPalettes(schematic: SchematicWrapper): any {
-		// Safety check for get_all_palettes
-		if (typeof schematic.get_all_palettes === "function") {
-			return schematic.get_all_palettes();
-		}
-
-		console.warn("[SchematicObject] get_all_palettes missing, falling back to get_palette");
-
-		// Fallback to get_palette
-		if (typeof schematic.get_palette === "function") {
-			return { default: schematic.get_palette() };
-		}
-
-		console.error("[SchematicObject] Both get_all_palettes and get_palette are missing!");
-		return { default: [] };
-	}
-
 	public getBlockEntitiesMap(): Map<string, any> {
 		if (this.blockEntitiesMap === null) {
 			this.blockEntitiesMap = new Map();
@@ -2991,6 +3031,7 @@ export class SchematicObject extends EventEmitter {
 
 		// Invalidate cached dimensions since we modified the schematic
 		this._cachedDimensions = null;
+		this.multiRegionBounds = undefined;
 		this.blockEntitiesMap = null;
 
 		// performanceMonitor.endOperation("setBlockNoRebuild");
@@ -3007,6 +3048,9 @@ export class SchematicObject extends EventEmitter {
 		}
 
 		this.schematicWrapper.setBlockWithNbt(position.x, position.y, position.z, blockType, nbtData);
+		this._cachedDimensions = null;
+		this.multiRegionBounds = undefined;
+		this.blockEntitiesMap = null;
 		performanceMonitor.endOperation("setBlockWithNbt");
 	}
 
@@ -3086,10 +3130,8 @@ export class SchematicObject extends EventEmitter {
 				return;
 			}
 			await this.withBuilder(async () => {
-				await this.worldMeshBuilder.precomputePaletteGeometries(
-					this.getPalettes(this.schematicWrapper).default,
-					true
-				);
+				const source = new SchematicBlocks(this.schematicWrapper);
+				await this.worldMeshBuilder.precomputePaletteGeometries(source.palette, true);
 				const { chunkWidth, chunkHeight, chunkLength } = this.chunkDimensions;
 				const chunks = new Map<string, [number, number, number]>();
 				const addChunk = (x: number, y: number, z: number) => {
@@ -3111,7 +3153,7 @@ export class SchematicObject extends EventEmitter {
 					if (localZ === chunkLength - 1) addChunk(x, y, z + 1);
 				}
 				for (const chunk of chunks.values()) {
-					await this.rebuildChunkNow(...chunk);
+					await this.rebuildChunkNow(...chunk, source);
 				}
 			});
 			if (await this.touchesFluid(positions)) await this.refreshFluidSurface();
@@ -3337,17 +3379,20 @@ export class SchematicObject extends EventEmitter {
 			const mode = this.schematicRenderer.options.meshBuildingMode || "incremental";
 			if (!["incremental", "immediate"].includes(mode)) return this.rebuildMeshNow();
 			await this.withBuilder(async () => {
-				await this.worldMeshBuilder.precomputePaletteGeometries(
-					this.getPalettes(this.schematicWrapper).default,
-					true
-				);
-				await this.rebuildChunkNow(chunkX, chunkY, chunkZ);
+				const source = new SchematicBlocks(this.schematicWrapper);
+				await this.worldMeshBuilder.precomputePaletteGeometries(source.palette, true);
+				await this.rebuildChunkNow(chunkX, chunkY, chunkZ, source);
 			});
 			this.schematicRenderer.invalidate();
 		});
 	}
 
-	private readChunkApron(x: number, y: number, z: number): Int32Array | undefined {
+	private readChunkApron(
+		x: number,
+		y: number,
+		z: number,
+		source: SchematicBlocks
+	): Int32Array | undefined {
 		const { chunkWidth: width, chunkHeight: height, chunkLength: length } = this.chunkDimensions;
 		const wrapper = this.schematicWrapper;
 		// Read just the six one-block-thick faces. Edges and corners cannot occlude a face.
@@ -3364,15 +3409,20 @@ export class SchematicObject extends EventEmitter {
 		const apron = new Int32Array(blockCount * 4);
 		let offset = 0;
 		for (const plane of planes) {
-			for (const block of plane) {
+			for (const block of source.remap(plane as IndexedBlock[])) {
 				apron.set(block, offset);
 				offset += 4;
 			}
 		}
-		return apron;
+		return apron.subarray(0, offset);
 	}
 
-	private async rebuildChunkNow(chunkX: number, chunkY: number, chunkZ: number) {
+	private async rebuildChunkNow(
+		chunkX: number,
+		chunkY: number,
+		chunkZ: number,
+		source: SchematicBlocks
+	) {
 		const chunkOffset = {
 			x: chunkX * this.chunkDimensions.chunkWidth,
 			y: chunkY * this.chunkDimensions.chunkHeight,
@@ -3402,7 +3452,7 @@ export class SchematicObject extends EventEmitter {
 		// Use WASM optimization to get both blocks and pre-filtered entities
 		// Cast to any as TS definitions might not be up to date immediately
 		let chunkData: any;
-		let blocks: any[];
+		let blocks: Parameters<SchematicBlocks["remap"]>[0];
 		let entities: any[] | undefined;
 
 		// Check if the new method exists (it should with nucleation 0.1.116)
@@ -3426,21 +3476,22 @@ export class SchematicObject extends EventEmitter {
 				this.chunkDimensions.chunkWidth,
 				this.chunkDimensions.chunkHeight,
 				this.chunkDimensions.chunkLength
-			);
+			) as typeof blocks;
 		}
 
-		if (!blocks.length) {
+		const indexedBlocks = source.remap(blocks);
+		if (!indexedBlocks.length) {
 			this.removeChunkObjects(chunkX, chunkY, chunkZ);
 			return;
 		}
 		// Build new chunk objects using the optimized format
 		const newChunkObjects = await this.worldMeshBuilder.getChunkMesh(
 			{
-				blocks: blocks, // This is already in format: [[x,y,z,paletteIndex],...]
+				blocks: indexedBlocks,
 				chunk_x: chunkX,
 				chunk_y: chunkY,
 				chunk_z: chunkZ,
-				apronBlocks: this.readChunkApron(chunkOffset.x, chunkOffset.y, chunkOffset.z),
+				apronBlocks: this.readChunkApron(chunkOffset.x, chunkOffset.y, chunkOffset.z, source),
 			},
 			this,
 			this.renderingBounds,
