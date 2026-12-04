@@ -8,7 +8,6 @@ export declare class BlockInteractionHandler {
     private onInteractBlock;
     private processInteraction;
     private handleSimulatedInteraction;
-    private toggleLever;
     dispose(): void;
 }
 //# sourceMappingURL=BlockInteractionHandler.d.ts.map

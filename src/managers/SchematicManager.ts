@@ -451,12 +451,12 @@ export class SchematicManager {
 		}
 	}
 
-	addSchematic(schematic: SchematicObject): void {
+	addSchematic(schematic: SchematicObject, loadDefinitionRegions = true): void {
 		this.schematics.set(schematic.id, schematic);
 
 		// Auto-load definition regions from schematic metadata if enabled
 		const defRegionOptions = this.schematicRenderer.options.definitionRegionOptions;
-		if (defRegionOptions?.showOnLoad !== false) {
+		if (loadDefinitionRegions && defRegionOptions?.showOnLoad !== false) {
 			// Defer loading to ensure schematic is fully initialized
 			// Use queueMicrotask for better performance than setTimeout
 			queueMicrotask(() => {
@@ -517,7 +517,7 @@ export class SchematicManager {
 		const schematics = this.getAllSchematics();
 
 		for (const schematic of schematics) {
-			globalBox.union(schematic.getTightWorldBox());
+			globalBox.union(schematic.getTightWorldBox(true));
 		}
 
 		return globalBox;
@@ -528,7 +528,7 @@ export class SchematicManager {
 		const maxDimensions = new THREE.Vector3();
 		const schematics = this.getAllSchematics();
 		for (const schematic of schematics) {
-			const dimensions = schematic.schematicWrapper.get_dimensions();
+			const dimensions = schematic.getDimensions();
 			maxDimensions.max(new THREE.Vector3(dimensions[0], dimensions[1], dimensions[2]));
 		}
 		return maxDimensions;
@@ -547,7 +547,7 @@ export class SchematicManager {
 			const tightDimensions = schematic.getTightDimensions();
 			// Fall back to allocated dimensions if tight bounds are empty (no blocks)
 			if (tightDimensions[0] === 0 && tightDimensions[1] === 0 && tightDimensions[2] === 0) {
-				const dimensions = schematic.schematicWrapper.get_dimensions();
+				const dimensions = schematic.getDimensions();
 				maxDimensions.max(new THREE.Vector3(dimensions[0], dimensions[1], dimensions[2]));
 			} else {
 				maxDimensions.max(

@@ -27,7 +27,7 @@ async function schematic(
 		group: new THREE.Group(),
 		opacity: 1,
 		visible: true,
-		schematicWrapper: {},
+		schematicWrapper: { get_dimensions: () => [1, 1, 1] },
 		schematicRenderer: { invalidate: vi.fn() },
 		worldMeshBuilder: { cubane },
 		buildFluidSurface: async () => [],

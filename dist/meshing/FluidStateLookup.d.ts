@@ -1,11 +1,6 @@
-import type { SchematicWrapper } from "../nucleationExports";
+import { type BlockPosition, type IndexedBlocks, type SchematicBlocks } from "./SchematicBlocks";
 import type { GetBlock } from "./WaterMesher";
-interface PaletteEntry {
-    name?: string;
-    Name?: string;
-    properties?: Record<string, string>;
-    Properties?: Record<string, string>;
-}
+export { fluidPaletteStates } from "./SchematicBlocks";
 export interface FluidStateFilter {
     bounds?: {
         enabled?: boolean;
@@ -22,9 +17,7 @@ export interface FluidStateFilter {
     };
     hiddenCells?: ReadonlySet<string>;
 }
-/** Serialize each palette entry once, including fluid levels and waterlogged state. */
-export declare function fluidPaletteStates(palette: readonly PaletteEntry[]): string[];
-/** Build the fluid scan's lookup with chunk-level WASM calls, never per-cell wrappers. */
-export declare function createFluidStateLookup(schematic: Pick<SchematicWrapper, "create_lazy_chunk_iterator">, states: readonly string[], sx: number, sy: number, sz: number, { bounds, hiddenCells }?: FluidStateFilter): GetBlock;
-export {};
+/** Build the fluid scan's lookup with chunk-level WASM calls. */
+export declare function createFluidStateLookup(schematic: Pick<SchematicBlocks, "create_lazy_chunk_iterator">, states: readonly string[], sx: number, sy: number, sz: number, filter?: FluidStateFilter, origin?: BlockPosition): GetBlock;
+export declare function createFluidTileLookup(blocks: IndexedBlocks, states: readonly string[], size: BlockPosition, filter: FluidStateFilter, origin: BlockPosition): GetBlock;
 //# sourceMappingURL=FluidStateLookup.d.ts.map

@@ -68,7 +68,7 @@ export declare class SchematicManager {
         onProgress?: (progress: LoadingProgress) => void;
     }): Promise<void>;
     removeSchematic(name: string): Promise<void>;
-    addSchematic(schematic: SchematicObject): void;
+    addSchematic(schematic: SchematicObject, loadDefinitionRegions?: boolean): void;
     getSchematic(id: string): SchematicObject | undefined;
     getAllSchematics(): SchematicObject[];
     getFirstSchematic(): SchematicObject | undefined;

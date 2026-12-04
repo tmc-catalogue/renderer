@@ -138,7 +138,9 @@ export function buildFluidMeshes(
 	sx: number,
 	sy: number,
 	sz: number,
-	textures?: FluidTextures
+	textures?: FluidTextures,
+	halo = 0,
+	materials?: Map<FluidKind, THREE.ShaderMaterial>
 ): FluidBuildResult {
 	const t0 = performance.now();
 	const n = sx * sy * sz;
@@ -167,12 +169,20 @@ export function buildFluidMeshes(
 				level[row + x] = (c >> 2) & 15;
 				occl[row + x] = (c >> 8) & 9; // bit 0: solid; bit 3: water overlay neighbor
 				if (c & 2048) hasTransparentNeighbors = true;
+				if (
+					k === K_NONE ||
+					x < halo ||
+					x >= sx - halo ||
+					y < halo ||
+					y >= sy - halo ||
+					z < halo ||
+					z >= sz - halo
+				)
+					continue;
 				if (c & 512) bubbleCells.push({ x, y, z, downward: !!(c & 1024) });
-				if (k !== K_NONE) {
-					cells++;
-					if (k === K_WATER) hasWater = true;
-					else hasLava = true;
-				}
+				cells++;
+				if (k === K_WATER) hasWater = true;
+				else hasLava = true;
 			}
 		}
 	}
@@ -326,9 +336,10 @@ export function buildFluidMeshes(
 			return 0;
 		};
 
-		for (let y = 0; y < sy; y++) {
-			for (let z = 0; z < sz; z++) {
-				for (let x = 0; x < sx; x++) {
+		// Halo cells affect edge heights and occlusion but belong to a neighboring tile.
+		for (let y = halo; y < sy - halo; y++) {
+			for (let z = halo; z < sz - halo; z++) {
+				for (let x = halo; x < sx - halo; x++) {
 					const i = I(x, y, z);
 					if ((kind[i] & 3) !== k) continue;
 
@@ -455,7 +466,8 @@ export function buildFluidMeshes(
 			}
 		}
 
-		const mat = createFluidMaterial(KIND_NAME[k], false, textures);
+		const materialKind = KIND_NAME[k];
+		let material = materials?.get(materialKind);
 		const assemble = (b: {
 			pos: F32;
 			face: F32;
@@ -465,6 +477,11 @@ export function buildFluidMeshes(
 			vcount: number;
 		}): THREE.Mesh | null => {
 			if (b.idx.n === 0) return null;
+			if (!material) {
+				material = createFluidMaterial(materialKind, false, textures);
+				materials?.set(materialKind, material);
+			}
+			const mat = material;
 			const geo = new THREE.BufferGeometry();
 			geo.setAttribute("position", new THREE.BufferAttribute(b.pos.view().slice(), 3));
 			geo.setAttribute("aFace", new THREE.Uint8BufferAttribute(b.face.view(), 1));
@@ -499,7 +516,6 @@ export function buildFluidMeshes(
 			const mesh = assemble(batch);
 			if (mesh) meshes.push(mesh);
 		}
-		if (meshes.length === 0) mat.dispose();
 		return meshes;
 	};
 
@@ -600,11 +616,14 @@ export function updateFluidTime(t: number): void {
 }
 
 export function disposeFluidMeshes(meshes: THREE.Mesh[]): void {
+	const materials = new Set<THREE.ShaderMaterial>();
 	for (const mesh of meshes) {
 		mesh.parent?.remove(mesh);
 		mesh.geometry.dispose();
-		const mat = mesh.material as THREE.ShaderMaterial;
-		live.delete(mat);
-		mat.dispose();
+		materials.add(mesh.material as THREE.ShaderMaterial);
+	}
+	for (const material of materials) {
+		live.delete(material);
+		material.dispose();
 	}
 }

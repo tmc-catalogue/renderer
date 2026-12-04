@@ -1,7 +1,7 @@
 // BlockInteractionHandler.ts
 import * as THREE from "three";
 import { EventEmitter } from "events";
-import { SchematicWrapper } from "nucleation";
+import type { SchematicObject } from "../SchematicObject";
 import { SchematicManager } from "../SchematicManager";
 import { SimulationManager } from "../SimulationManager";
 
@@ -22,7 +22,7 @@ export class BlockInteractionHandler {
 
 	private onInteractBlock = async (data: {
 		interactionPosition: THREE.Vector3;
-		schematicObject?: any;
+		schematicObject?: SchematicObject;
 	}) => {
 		const { interactionPosition, schematicObject } = data;
 
@@ -36,29 +36,17 @@ export class BlockInteractionHandler {
 		this.processInteraction(schematicObject, interactionPosition);
 	};
 
-	private async processInteraction(schematicObject: any, interactionPosition: THREE.Vector3) {
-		const schematic = schematicObject?.getSchematicWrapper();
-
-		if (!schematic) {
-			console.warn("  Could not get schematic wrapper");
-			return;
-		}
-
-		// Get the block at the position
-		const block = schematic.get_block_with_properties(
-			interactionPosition.x,
-			interactionPosition.y,
-			interactionPosition.z
-		);
-
-		// console.log("  Block found:", block ? block.name() : "NONE");
-
-		if (!block) {
+	private async processInteraction(
+		schematicObject: SchematicObject,
+		interactionPosition: THREE.Vector3
+	) {
+		const state = schematicObject.getBlockState(interactionPosition);
+		if (!state) {
 			console.warn("  No block found at the interacted position.");
 			return;
 		}
 
-		const blockName = block.name();
+		const [blockName, properties = ""] = state.replace(/\]$/, "").split("[");
 
 		// Check if the block is interactive
 		if (blockName === "minecraft:lever") {
@@ -66,9 +54,18 @@ export class BlockInteractionHandler {
 			if (this.simulationManager && this.simulationManager.isSimulationActive()) {
 				this.handleSimulatedInteraction(schematicObject, interactionPosition);
 			} else {
-				await this.toggleLever(schematic, block, interactionPosition);
-				// Rebuild the full mesh since chunk rebuild doesn't work
-				await schematicObject.rebuildMesh();
+				const updated = new Map(
+					properties
+						.split(",")
+						.filter(Boolean)
+						.map((entry) => {
+							const [key, value] = entry.split("=");
+							return [key, value] as const;
+						})
+				);
+				updated.set("powered", String(updated.get("powered") !== "true"));
+				const next = [...updated].map(([key, value]) => `${key}=${value}`).join(",");
+				await schematicObject.setBlock(interactionPosition, `${blockName}[${next}]`);
 			}
 		} else {
 			console.log(`  ℹ Block ${blockName} is not interactive`);
@@ -105,47 +102,7 @@ export class BlockInteractionHandler {
 		await schematicObject.rebuildMesh();
 	}
 
-	private async toggleLever(schematic: SchematicWrapper, block: any, position: THREE.Vector3) {
-		// Get the current 'powered' state of the lever
-		const properties = block.properties();
-		const blockName = block.name();
-
-		console.log("  Before toggle:", blockName, properties);
-
-		const isPowered = properties.powered === "true";
-
-		// Toggle the 'powered' state while preserving ALL other properties
-		const newPoweredState = !isPowered;
-
-		// Create new properties object with all existing properties
-		const newProperties: Record<string, string> = {};
-		for (const key in properties) {
-			if (key === "powered") {
-				newProperties[key] = newPoweredState.toString();
-			} else {
-				newProperties[key] = properties[key];
-			}
-		}
-
-		console.log("  After toggle:", blockName, newProperties);
-
-		// Update the block in the schematic
-		schematic.set_block_with_properties(
-			position.x,
-			position.y,
-			position.z,
-			blockName,
-			newProperties
-		);
-
-		console.log(
-			`Lever at ${position.x}, ${position.y}, ${position.z} toggled to ${
-				newPoweredState ? "ON" : "OFF"
-			}`
-		);
-	}
-
 	dispose() {
-		this.eventEmitter.off("interactWithBlock", this.onInteractBlock);
+		this.eventEmitter.off("interactBlock", this.onInteractBlock);
 	}
 }

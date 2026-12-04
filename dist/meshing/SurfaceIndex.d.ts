@@ -1,4 +1,4 @@
-import type { SchematicWrapper } from "../nucleationExports";
+import type { SchematicBlocks } from "./SchematicBlocks";
 import type { FluidStateFilter } from "./FluidStateLookup";
 export interface SurfaceCell {
     x: number;
@@ -21,5 +21,5 @@ export declare function affectedSurfaceSections(positions: Iterable<{
     y: number;
     z: number;
 }>): Set<string>;
-export declare function readSurfaceIndex(schematic: Pick<SchematicWrapper, "create_lazy_chunk_iterator">, states: readonly string[], filter: FluidStateFilter): Promise<SurfaceIndex>;
+export declare function readSurfaceIndex(schematic: Pick<SchematicBlocks, "create_lazy_chunk_iterator">, states: readonly string[], filter: FluidStateFilter): Promise<SurfaceIndex>;
 //# sourceMappingURL=SurfaceIndex.d.ts.map

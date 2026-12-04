@@ -1076,9 +1076,7 @@ export class SchematicRenderer {
 			return;
 		}
 
-		schematic.resetRenderingBounds();
-		// By default, disable the bounds when reset
-		schematic.renderingBounds.enabled = !disable;
+		schematic.resetRenderingBounds(disable);
 	}
 
 	/**
@@ -1108,7 +1106,7 @@ export class SchematicRenderer {
 			return null;
 		}
 
-		return Array.from(schematic.schematicWrapper.get_dimensions());
+		return [...schematic.getDimensions()];
 	}
 
 	/**

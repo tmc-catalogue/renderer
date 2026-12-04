@@ -23,6 +23,7 @@ import { GPUCapabilityManager } from "./gpu/GPUCapabilityManager";
 import { ComputeMeshBuilder } from "./gpu/ComputeMeshBuilder";
 import { getSharedMemoryPool, SharedMemoryPool } from "./workers/SharedMemoryManager";
 import { isSurfaceBlock } from "./meshing/ConnectedGlass";
+import { SchematicBlocks } from "./meshing/SchematicBlocks";
 
 export const INVISIBLE_BLOCKS = new Set([
 	"minecraft:air",
@@ -1399,17 +1400,20 @@ export class WorldMeshBuilder {
 	 * doubling.
 	 */
 	public async buildSignMeshes(schematicObject: SchematicObject): Promise<THREE.Object3D[]> {
-		const beMap = schematicObject.getBlockEntitiesMap();
-		if (beMap.size === 0) return [];
+		const schematic = schematicObject.schematicWrapper;
+		const entities = schematic.get_all_block_entities() ?? [];
+		const signId = (id: string) => typeof id === "string" && id.toLowerCase().endsWith("sign");
+		const signs = new Map<string, [number, number, number]>();
+		for (const { id, position } of entities)
+			if (signId(id) && position?.length === 3) signs.set(position.join(","), position);
+		if (!signs.size) return [];
 
-		const wrapper = schematicObject.schematicWrapper;
+		const blocks = new SchematicBlocks(schematic);
 		const out: THREE.Object3D[] = [];
+		const bounds = schematicObject.getMeshRenderingBounds();
 
-		for (const entity of beMap.values()) {
-			const pos = entity.position;
-			if (!pos) continue;
-			if (schematicObject.hiddenCells?.has(`${pos[0]},${pos[1]},${pos[2]}`)) continue;
-			const bounds = schematicObject.renderingBounds;
+		for (const [key, pos] of signs) {
+			if (schematicObject.hiddenCells?.has(key)) continue;
 			if (
 				bounds?.enabled &&
 				(pos[0] < bounds.min.x ||
@@ -1421,27 +1425,11 @@ export class WorldMeshBuilder {
 			)
 				continue;
 
-			// Resolve the blockstate (name + facing/rotation) at this position.
-			let name: string | undefined;
-			const props: Record<string, string> = {};
-			try {
-				const bs = wrapper.get_block_with_properties(pos[0], pos[1], pos[2]);
-				if (bs) {
-					name = bs.name();
-					const p = bs.properties();
-					if (p && typeof p === "object") {
-						for (const [k, v] of Object.entries(p)) props[k] = String(v);
-					}
-				}
-			} catch {
-				/* fall through */
-			}
-			if (!name || !name.includes("sign")) continue;
-
-			const propStr = Object.entries(props)
-				.map(([k, v]) => `${k}=${v}`)
-				.join(",");
-			const blockString = propStr ? `${name}[${propStr}]` : name;
+			const blockString = blocks.readState(pos[0], pos[1], pos[2]);
+			const name = blockString?.split("[", 1)[0];
+			if (!blockString || !name || !/(?:^|[:_])sign$/.test(name)) continue;
+			const entity = blocks.readBlockEntity(...pos, signId);
+			if (!entity) continue;
 			const nbt = entity.nbt || entity;
 
 			try {
@@ -1608,7 +1596,7 @@ export class WorldMeshBuilder {
 			}
 		} else {
 			// Fallback: JS-side filtering using cached spatial index
-			const blockEntityMap = schematicObject.getBlockEntitiesMap();
+			const blockEntityMap = schematicObject.getBlockEntitiesMap(true);
 
 			// Only scan for entities if map is not empty and reasonably sized
 			// For very large entity maps, skip to avoid O(E*C) complexity
@@ -2025,7 +2013,7 @@ export class WorldMeshBuilder {
 
 		const schematic = schematicObject.schematicWrapper;
 
-		const allBlockIndices = schematic.blocks_indices();
+		const source = new SchematicBlocks(schematic);
 
 		const allBlocks: Array<{
 			x: number;
@@ -2034,26 +2022,25 @@ export class WorldMeshBuilder {
 			paletteIndex: number;
 		}> = [];
 
-		for (const blockData of allBlockIndices) {
-			const [x, y, z, paletteIndex] = blockData;
-			if (schematicObject.hiddenCells?.has(`${x},${y},${z}`)) continue;
-
-			const renderingBounds = schematicObject.renderingBounds;
-			if (renderingBounds?.enabled) {
+		const renderingBounds = schematicObject.getMeshRenderingBounds();
+		source.forEachBlock(
+			(x, y, z, paletteIndex) => {
+				if (schematicObject.hiddenCells?.has(`${x},${y},${z}`)) return;
 				if (
-					x < renderingBounds.min.x ||
-					x >= renderingBounds.max.x ||
-					y < renderingBounds.min.y ||
-					y >= renderingBounds.max.y ||
-					z < renderingBounds.min.z ||
-					z >= renderingBounds.max.z
-				) {
-					continue;
-				}
-			}
-
-			allBlocks.push({ x, y, z, paletteIndex });
-		}
+					renderingBounds?.enabled &&
+					(x < renderingBounds.min.x ||
+						x >= renderingBounds.max.x ||
+						y < renderingBounds.min.y ||
+						y >= renderingBounds.max.y ||
+						z < renderingBounds.min.z ||
+						z >= renderingBounds.max.z)
+				)
+					return;
+				allBlocks.push({ x, y, z, paletteIndex });
+			},
+			source,
+			renderingBounds
+		);
 
 		this.instancedRenderer.renderBlocksInstanced(allBlocks);
 	}

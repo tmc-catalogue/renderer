@@ -17,7 +17,7 @@ export interface FluidBuildResult {
 }
 /** Palette-level early exit avoids scanning dry schematics for a fluid surface. */
 export declare function hasFluid(state: string): boolean;
-export declare function buildFluidMeshes(getBlock: GetBlock, sx: number, sy: number, sz: number, textures?: FluidTextures): FluidBuildResult;
+export declare function buildFluidMeshes(getBlock: GetBlock, sx: number, sy: number, sz: number, textures?: FluidTextures, halo?: number, materials?: Map<FluidKind, THREE.ShaderMaterial>): FluidBuildResult;
 /** Compatibility default for standalone callers. Explicitly sourced meshes are unaffected. */
 export declare function setFluidTextures(src: FluidTextures | null): void;
 export declare function createFluidMaterial(kind: FluidKind, _logged?: boolean, textures?: FluidTextures): THREE.ShaderMaterial;

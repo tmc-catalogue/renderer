@@ -16,7 +16,7 @@
         "jszip": "^3.10.1",
         "lil-gui": "^0.19.2",
         "n8ao": "^1.10.0",
-        "nucleation": "^0.2.12",
+        "nucleation": "0.2.18",
         "pako": "^2.1.0",
         "postprocessing": "^6.35.4",
         "simplex-noise": "^4.0.3",
@@ -1077,7 +1077,7 @@
 
     "normalize-path": ["normalize-path@3.0.0", "", {}, "sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA=="],
 
-    "nucleation": ["nucleation@0.2.12", "", {}, "sha512-DqIggfz2dVhsdey2cCU+mTumx7T6c860kD6sl9kOxcbJUCDKdhYhN/nmu8P+QNRRQG8XMH/arP/u92KlGnGOwQ=="],
+    "nucleation": ["nucleation@0.2.18", "", {}, "sha512-eMeXFBCP3U9SGFMAnZPriRLqTsZNf3k1MUmSJO24M9DePtgEq1WDd9bPoDVFaQ+kR1IllshVrTkANzoE7Whvqw=="],
 
     "oauth-sign": ["oauth-sign@0.9.0", "", {}, "sha512-fexhUFFPTGV8ybAtSIGbV6gOkSv8UtRbDBnAyLQw4QPKkgNlsH2ByPGtMUqdWkos6YCRmAqViwgZrJc/mRDzZQ=="],
 
