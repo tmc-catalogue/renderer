@@ -4904,8 +4904,8 @@ let om = null, tm = null, $w = null, Em = null, C0 = null, Sm = null, am = null,
 async function Us() {
   if (Qs)
     return;
-  const N = await import("./index-39bc63bb.mjs"), I = await import("./N8AO-d1273d1e.mjs"), A = await import("./GammaCorrectionEffect-dd8cf165.mjs");
-  om = N.EffectComposer, tm = N.RenderPass, $w = N.EffectPass, Em = N.SMAAEffect, C0 = I.N8AOPostPass, Sm = A.GammaCorrectionEffect, am = (await import("./TiltShiftPlaneEffect-3b0ea86a.mjs")).TiltShiftPlaneEffect, Qs = !0;
+  const N = await import("./index-0eb91b38.mjs"), I = await import("./N8AO-96b9b8e0.mjs"), A = await import("./GammaCorrectionEffect-e6e75627.mjs");
+  om = N.EffectComposer, tm = N.RenderPass, $w = N.EffectPass, Em = N.SMAAEffect, C0 = I.N8AOPostPass, Sm = A.GammaCorrectionEffect, am = (await import("./TiltShiftPlaneEffect-472934a3.mjs")).TiltShiftPlaneEffect, Qs = !0;
 }
 function Ws(N) {
   const I = Math.max(0, Math.min(1, N));
@@ -11372,7 +11372,7 @@ const PX = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
   async getGpuMeshBuilder() {
     if (this._gpuMeshBuilder)
       return this._gpuMeshBuilder.available || await this._gpuMeshBuilder.init() ? this._gpuMeshBuilder : null;
-    const { GpuMeshBuilder: A } = await import("./GpuMeshBuilder-01e537dd.mjs");
+    const { GpuMeshBuilder: A } = await import("./GpuMeshBuilder-75dac263.mjs");
     return this._gpuMeshBuilder = new A(), await this._gpuMeshBuilder.init() ? this._gpuMeshBuilder : null;
   }
   /**
@@ -11599,7 +11599,7 @@ const PX = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
     return !A || sI(A) || lC(A) && !A.includes("waterlogged=true");
   }
   async touchesFluid(A) {
-    const { hasFluid: i } = await import("./WaterMesher-65ddd7cf.mjs");
+    const { hasFluid: i } = await import("./WaterMesher-6dcf03d6.mjs");
     if (!this.meshes.some((w) => w.userData.fluidMesh))
       return !1;
     const C = this.createBlockStateReader();
@@ -11633,7 +11633,7 @@ const PX = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
   async buildFluidSurface(A) {
     this.bubbleMesh = null;
     try {
-      const { buildSchematicFluidMeshes: i } = await import("./SchematicFluids-ad1aef3c.mjs"), C = new gI(A.schematicWrapper), { origin: w, size: Z, occupied: M } = A.getVisibleGridVolume(), l = i(
+      const { buildSchematicFluidMeshes: i } = await import("./SchematicFluids-ad2635ca.mjs"), C = new gI(A.schematicWrapper), { origin: w, size: Z, occupied: M } = A.getVisibleGridVolume(), l = i(
         C,
         w,
         Z,
@@ -12226,7 +12226,7 @@ const PX = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
         return;
       const w = this.isMultiRegion(), Z = this.createBlockStateReader();
       let M = !1, l = !0, j = !1;
-      const { hasFluid: D } = await import("./WaterMesher-65ddd7cf.mjs"), g = [];
+      const { hasFluid: D } = await import("./WaterMesher-6dcf03d6.mjs"), g = [];
       for (const [d, L] of C) {
         const U = d, W = Z(U.x, U.y, U.z) || "";
         M || (M = lC(W) || lC(L)), l && (l = this.isSurfaceOnlyState(W) && this.isSurfaceOnlyState(L)), j || (j = D(W) || D(L)), w || this.schematicWrapper.set_block(U.x, U.y, U.z, L), g.push(U);
@@ -16200,7 +16200,7 @@ function VM(N) {
 var R0 = { exports: {} };
 /*!
 
-JSZip v3.10.1 - A JavaScript class for generating and reading zip files
+JSZip v3.10.2 - A JavaScript class for generating and reading zip files
 <http://stuartk.com/jszip>
 
 (c) 2009-2016 Stuart Knightley <stuart [at] stuartk.com>
@@ -16447,7 +16447,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           return Z;
         };
       }
-      (w.prototype = A("./object")).loadAsync = A("./load"), w.support = A("./support"), w.defaults = A("./defaults"), w.version = "3.10.1", w.loadAsync = function(Z, M) {
+      (w.prototype = A("./object")).loadAsync = A("./load"), w.support = A("./support"), w.defaults = A("./defaults"), w.version = "3.10.2", w.loadAsync = function(Z, M) {
         return new w().loadAsync(Z, M);
       }, w.external = A("./external"), i.exports = w;
     }, { "./defaults": 5, "./external": 6, "./load": 11, "./object": 15, "./support": 30 }], 11: [function(A, i, C) {
@@ -17119,7 +17119,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         }
         return W.join("/");
       }, C.getTypeOf = function(L) {
-        return typeof L == "string" ? "string" : Object.prototype.toString.call(L) === "[object Array]" ? "array" : w.nodebuffer && M.isBuffer(L) ? "nodebuffer" : w.uint8array && L instanceof Uint8Array ? "uint8array" : w.arraybuffer && L instanceof ArrayBuffer ? "arraybuffer" : void 0;
+        if (typeof L == "string")
+          return "string";
+        var U = Object.prototype.toString.call(L);
+        return U === "[object Array]" ? "array" : w.nodebuffer && M.isBuffer(L) ? "nodebuffer" : w.uint8array && U === "[object Uint8Array]" ? "uint8array" : w.arraybuffer && U === "[object ArrayBuffer]" ? "arraybuffer" : void 0;
       }, C.checkSupport = function(L) {
         if (!w[L.toLowerCase()])
           throw new Error(L + " is not supported by this platform");
@@ -17144,14 +17147,14 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         return W;
       }, C.prepareContent = function(L, U, W, z, O) {
         return l.Promise.resolve(U).then(function(b) {
-          return w.blob && (b instanceof Blob || ["[object File]", "[object Blob]"].indexOf(Object.prototype.toString.call(b)) !== -1) && typeof FileReader < "u" ? new l.Promise(function(R, T) {
+          return w.blob && (b instanceof Blob || ["[object File]", "[object Blob]"].indexOf(Object.prototype.toString.call(b)) !== -1) ? Blob.prototype.arrayBuffer !== void 0 ? b.arrayBuffer() : typeof FileReader < "u" ? new l.Promise(function(R, T) {
             var y = new FileReader();
             y.onload = function(F) {
               R(F.target.result);
             }, y.onerror = function(F) {
               T(F.target.error);
             }, y.readAsArrayBuffer(b);
-          }) : b;
+          }) : l.Promise.reject(new Error(L + " is a Blob, but we have no way of reading it.")) : b;
         }).then(function(b) {
           var R = C.getTypeOf(b);
           return R ? (R === "arraybuffer" ? b = C.transformTo("uint8array", b) : R === "string" && (O ? b = Z.decode(b) : W && z !== !0 && (b = function(T) {
@@ -36627,7 +36630,7 @@ class S0 {
         return M(V);
     }
     if (/^minecraft:(?:waxed_)?(?:(?:exposed|weathered|oxidized)_)?copper_golem_statue$/.test(j)) {
-      const { buildCopperGolemStatue: g } = await import("./CopperGolemModels-8a1a2719.mjs"), V = await g(j, l.properties, this.assetLoader);
+      const { buildCopperGolemStatue: g } = await import("./CopperGolemModels-86be94d3.mjs"), V = await g(j, l.properties, this.assetLoader);
       return M(V);
     }
     if (this.pureBlockEntityMap[j]) {
@@ -39213,18 +39216,18 @@ class IX {
     w && w.target.copy(Z), C.lookAt(Z), this.host.invalidate(), !(A < 1) && (this.tween = null, this.apply(I.to), this.applyBindings());
   }
   updateFly(I) {
-    var j;
-    const A = this.forward(), i = new n.Vector3().crossVectors(A, KB).normalize(), C = new n.Vector3();
-    this.pressed.has("KeyW") && C.add(A), this.pressed.has("KeyS") && C.sub(A), this.pressed.has("KeyD") && C.add(i), this.pressed.has("KeyA") && C.sub(i), this.pressed.has("Space") && (C.y += 1), (this.pressed.has("ShiftLeft") || this.pressed.has("ShiftRight")) && (C.y -= 1), C.addScaledVector(A, this.touchForward), C.addScaledVector(i, this.touchStrafe), C.y += this.touchVertical, C.lengthSq() > 1 && C.normalize();
-    const w = 1 - Math.pow(1e-4, I);
-    this.velocity.lerp(C.multiplyScalar(this.flySpeed), w);
-    const Z = this.velocity.lengthSq() > 1e-4;
-    if (Z ? this.flyPos.addScaledVector(this.velocity, I) : this.velocity.set(0, 0, 0), !Z && !this.lookDirty)
+    var D;
+    const A = this.forward(), i = new n.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw)), C = new n.Vector3().crossVectors(i, KB).normalize(), w = new n.Vector3();
+    this.pressed.has("KeyW") && w.add(i), this.pressed.has("KeyS") && w.sub(i), this.pressed.has("KeyD") && w.add(C), this.pressed.has("KeyA") && w.sub(C), this.pressed.has("Space") && (w.y += 1), (this.pressed.has("ShiftLeft") || this.pressed.has("ShiftRight")) && (w.y -= 1), w.addScaledVector(i, this.touchForward), w.addScaledVector(C, this.touchStrafe), w.y += this.touchVertical, w.lengthSq() > 1 && w.normalize();
+    const Z = 1 - Math.pow(1e-4, I);
+    this.velocity.lerp(w.multiplyScalar(this.flySpeed), Z);
+    const M = this.velocity.lengthSq() > 1e-4;
+    if (M ? this.flyPos.addScaledVector(this.velocity, I) : this.velocity.set(0, 0, 0), !M && !this.lookDirty)
       return;
-    const M = this.host.camera();
-    M.position.copy(this.flyPos);
-    const l = this.flyPos.clone().add(A);
-    M.lookAt(l), (j = this.host.controls()) == null || j.target.copy(l), this.lookDirty = !1, this.host.invalidate();
+    const l = this.host.camera();
+    l.position.copy(this.flyPos);
+    const j = this.flyPos.clone().add(A);
+    l.lookAt(j), (D = this.host.controls()) == null || D.target.copy(j), this.lookDirty = !1, this.host.invalidate();
   }
   updatePlanKeys(I) {
     const A = (this.pressed.has("KeyD") ? 1 : 0) - (this.pressed.has("KeyA") ? 1 : 0), i = (this.pressed.has("KeyS") ? 1 : 0) - (this.pressed.has("KeyW") ? 1 : 0);
