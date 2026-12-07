@@ -317,15 +317,17 @@ export class ViewController {
 
 	private updateFly(dt: number): void {
 		const forward = this.forward();
-		const right = new THREE.Vector3().crossVectors(forward, UP).normalize();
+		// like creative flight: pitch doesn't tilt WASD, only Space/Shift change height
+		const ahead = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+		const right = new THREE.Vector3().crossVectors(ahead, UP).normalize();
 		const dir = new THREE.Vector3();
-		if (this.pressed.has("KeyW")) dir.add(forward);
-		if (this.pressed.has("KeyS")) dir.sub(forward);
+		if (this.pressed.has("KeyW")) dir.add(ahead);
+		if (this.pressed.has("KeyS")) dir.sub(ahead);
 		if (this.pressed.has("KeyD")) dir.add(right);
 		if (this.pressed.has("KeyA")) dir.sub(right);
 		if (this.pressed.has("Space")) dir.y += 1;
 		if (this.pressed.has("ShiftLeft") || this.pressed.has("ShiftRight")) dir.y -= 1;
-		dir.addScaledVector(forward, this.touchForward);
+		dir.addScaledVector(ahead, this.touchForward);
 		dir.addScaledVector(right, this.touchStrafe);
 		dir.y += this.touchVertical;
 		if (dir.lengthSq() > 1) dir.normalize();
