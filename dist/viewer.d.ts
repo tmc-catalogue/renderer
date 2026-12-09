@@ -121,6 +121,11 @@ export declare class SchematicViewer {
     get viewMode(): ViewMode;
     setViewMode(mode: ViewMode): void;
     onViewModeChange(listener: (mode: ViewMode) => void): () => void;
+    /** Camera position and look target in the schematic's block coordinates, to reproduce a view. */
+    getCameraPose(): {
+        position: number[];
+        target: number[];
+    } | null;
     resetView(): void;
     setPointerLock(enabled: boolean): void;
     /** Capture the mouse now (must run inside a click or key handler). */

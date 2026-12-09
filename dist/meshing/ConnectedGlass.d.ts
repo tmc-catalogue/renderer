@@ -51,6 +51,8 @@ interface Batch {
     darken: number[];
     indices: number[];
     centers: number[];
+    /** Each face's block, for exact back-to-front order between blocks. */
+    cells: number[];
     /** Per-vertex layer ids, for faces outside the material's sampler list. */
     layers?: number[];
 }
