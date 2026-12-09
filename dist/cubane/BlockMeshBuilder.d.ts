@@ -1,6 +1,22 @@
 import * as THREE from "three";
 import { AssetLoader } from "./AssetLoader";
 import { Block, BlockModel, OptimizedFace } from "./types";
+/** Everything a block face material is derived from; plain data so it can be persisted. */
+export interface FaceMaterialRecipe {
+    texturePath: string;
+    tint?: [number, number, number];
+    lightEmission?: number;
+    isLiquid?: boolean;
+    isWater?: boolean;
+    isLava?: boolean;
+    isFlowing?: boolean;
+    direction: string;
+    biome?: string;
+    useAtlas: boolean;
+    side: THREE.Side;
+}
+/** Kept outside userData so material identity keys stay unchanged. */
+export declare const faceMaterialRecipes: WeakMap<THREE.Material<THREE.MaterialEventMap>, FaceMaterialRecipe>;
 export declare class BlockMeshBuilder {
     private assetLoader;
     private showUnknownBlocks;
@@ -75,6 +91,11 @@ export declare class BlockMeshBuilder {
     private isStandardUV;
     private applyElementTransforms;
     private getMaterialKey;
+    /**
+     * Build a face material from its serializable inputs. Persisted block models
+     * replay recipes, so cached and freshly built materials stay identical.
+     */
+    materialFromRecipe(recipe: FaceMaterialRecipe): Promise<THREE.Material>;
     private createFaceMaterial;
     private mergeGeometries;
     private isLiquidBlock;

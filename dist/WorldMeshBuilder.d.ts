@@ -85,6 +85,11 @@ export declare class WorldMeshBuilder {
      */
     invalidateCache(): void;
     private releasePaletteBlocks;
+    /** Palette models that came from the persistent cache, reusable by later passes. */
+    private cachedModels;
+    private materialFromRecipe;
+    /** A block model, replayed from the palette cache when the palette pass found one. */
+    getBlockModel(state: string): Promise<THREE.Object3D | null>;
     precomputePaletteGeometries(palette: any[], fluidSurface?: boolean): Promise<void>;
     private getFreeWorker;
     private buildChunkWithWorker;

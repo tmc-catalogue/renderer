@@ -31,6 +31,8 @@ export declare class AssetLoader {
      * Connect to a ResourcePackManager for managed pack loading
      */
     setPackManager(manager: ResourcePackManager): void;
+    /** Identifies the enabled pack stack; empty until packs are hashed. */
+    getResourcePackHash(): string;
     /**
      * Rebuild atlas from ResourcePackManager's packs
      */
