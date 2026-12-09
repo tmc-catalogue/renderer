@@ -35,6 +35,10 @@ const KIND_NAME: FluidKind[] = ["water", "water", "lava"];
 const NON_OCCLUDING =
 	/^(air|cave_air|void_air)$|glass|pane|bars|leaves|slab|stairs|fence|wall|torch|sign|button|pressure_plate|rail|carpet|trapdoor|door|chain|lantern|flower|grass|fern|sapling|kelp|seagrass|lily_pad|vine|ladder|scaffolding|cobweb|banner|candle|coral|pickle|bamboo|cactus|sugar_cane|bubble_column|campfire|hopper|cauldron|anvil|head|skull|pot|bed$|bell|lever|tripwire|redstone_wire|repeater|comparator|mushroom$|tulip|rose|dandelion|orchid|poppy|lilac|peony|azalea|dripleaf|moss_carpet|sculk_vein|amethyst_cluster|bud$|frogspawn|hanging_roots|spore_blossom|pointed_dripstone|end_rod|brewing_stand|enchanting_table|conduit|chest|shulker_box|cocoa|wheat|carrots|potatoes|beetroots|nether_wart|stem|ice$|slime_block|honey_block|daylight_detector|lectern|stonecutter|grindstone|composter|barrel|snow$|shelf$|dried_ghast|sulfur_spike|resin_clump|pale_hanging_moss|bush$|leaf_litter|copper_golem_statue$/;
 
+// Vanilla isSolid() is false for these (no or small collision); they let corner heights drop.
+const NON_SOLID =
+	/^(air|cave_air|void_air|structure_void|light|fire|soul_fire|nether_portal|end_portal|end_gateway|powder_snow|scaffolding|cobweb|snow|tripwire|tripwire_hook|redstone_wire|lever|repeater|comparator|lily_pad|frogspawn|sea_pickle|turtle_egg|conduit|lantern|soul_lantern|flower_pot|small_dripleaf|big_dripleaf_stem|spore_blossom|hanging_roots|glow_lichen|sculk_vein|resin_clump|pale_hanging_moss|leaf_litter|pink_petals|wildflowers|firefly_bush|cactus_flower|sweet_berry_bush|bush|dead_bush|short_grass|grass|tall_grass|fern|large_fern|short_dry_grass|tall_dry_grass|sugar_cane|bamboo_sapling|vine|cave_vines|cave_vines_plant|twisting_vines|twisting_vines_plant|weeping_vines|weeping_vines_plant|wheat|carrots|potatoes|beetroots|nether_wart|melon_stem|pumpkin_stem|attached_melon_stem|attached_pumpkin_stem|torchflower_crop|pitcher_crop|pointed_dripstone|amethyst_cluster|dandelion|poppy|blue_orchid|allium|azure_bluet|oxeye_daisy|cornflower|lily_of_the_valley|wither_rose|torchflower|sunflower|lilac|rose_bush|peony|pitcher_plant|open_eyeblossom|closed_eyeblossom|crimson_fungus|warped_fungus|crimson_roots|warped_roots|nether_sprouts|torch|candle|mangrove_propagule)$|^potted_|_(sapling|torch|sign|button|pressure_plate|carpet|banner|candle|coral|coral_fan|coral_wall_fan|skull|mushroom|tulip|bud)$|(?<!piston)_head$|rail$/;
+
 function parseLevel(props: string): number {
 	const i = props.indexOf("level=");
 	if (i < 0) return 0;
@@ -49,7 +53,7 @@ function parseLevel(props: string): number {
 	return v > 15 ? 15 : v;
 }
 
-/** Packed: kind (bits 0-1) | level (bits 2-5) | occluding (bit 8). */
+/** Packed: kind (bits 0-1) | level (bits 2-5) | occluding (bit 8) | overlay (bit 11) | solid (bit 12). */
 const IMPLICIT_WATER = new Set([
 	"bubble_column",
 	"kelp",
@@ -74,7 +78,11 @@ function classify(s: string | null | undefined): number {
 	if (props.indexOf("waterlogged=true") >= 0 || IMPLICIT_WATER.has(name)) return K_WATER;
 	const overlay = /^(?:glass|tinted_glass|.*_stained_glass|ice|frosted_ice|.*_leaves)$/.test(name);
 	const opaqueException = name === "packed_ice" || name === "blue_ice" || name === "grass_block";
-	return (!opaqueException && NON_OCCLUDING.test(name) ? 0 : 1 << 8) | (overlay ? 2048 : 0);
+	return (
+		(!opaqueException && NON_OCCLUDING.test(name) ? 0 : 1 << 8) |
+		(overlay ? 2048 : 0) |
+		(NON_SOLID.test(name) ? 0 : 4096)
+	);
 }
 
 /** Palette-level early exit avoids scanning dry schematics for a fluid surface. */
@@ -167,7 +175,7 @@ export function buildFluidMeshes(
 				const k = c & 3;
 				kind[row + x] = k;
 				level[row + x] = (c >> 2) & 15;
-				occl[row + x] = (c >> 8) & 9; // bit 0: solid; bit 3: water overlay neighbor
+				occl[row + x] = (c >> 8) & 25; // bit 0: occluding; bit 3: water overlay neighbor; bit 4: solid
 				if (c & 2048) hasTransparentNeighbors = true;
 				if (
 					k === K_NONE ||
@@ -199,7 +207,7 @@ export function buildFluidMeshes(
 			if (y + 1 < sy && (kind[I(x, y + 1, z)] & 3) === k) return 1;
 			return levelToHeight(level[i]);
 		}
-		return occl[i] & 1 ? -1 : 0;
+		return occl[i] & 16 ? -1 : 0;
 	};
 
 	// Water and waterlogged cells share a surface and material (no duplicate bucket).
@@ -329,7 +337,7 @@ export function buildFluidMeshes(
 			if (!inb(x, y, z)) return 0;
 			const neighbor = I(x, y, z);
 			if (kind[neighbor] === k) return height - levelToHeight(level[neighbor]);
-			if (kind[neighbor] !== K_NONE || occl[neighbor] & 1) return 0;
+			if (kind[neighbor] !== K_NONE || occl[neighbor] & 16) return 0;
 			if (y > 0 && kind[I(x, y - 1, z)] === k) {
 				return height - levelToHeight(level[I(x, y - 1, z)]) + 8 / 9;
 			}

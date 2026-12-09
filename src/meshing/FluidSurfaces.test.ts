@@ -76,7 +76,12 @@ describe("vanilla fluid surfaces", () => {
 		expect(faces(mesh, 2, 1, 2, 0).map((v) => v.texture)).toEqual([1, 1, 1, 1]);
 	});
 	it("repeats side UVs per block and selects overlays only at transparent water boundaries", () => {
-		const mesh = surface({ "1,1,1": "water", "3,1,3": "water", "1,1,0": "glass" }).meshes[0];
+		const mesh = surface({
+			"1,1,1": "water",
+			"3,1,3": "water",
+			"1,1,0": "glass",
+			"3,1,2": "glass",
+		}).meshes[0];
 		for (const face of [2, 3, 4, 5]) {
 			const first = faces(mesh, 1, 1, 1, face),
 				second = faces(mesh, 3, 1, 3, face);
@@ -84,6 +89,13 @@ describe("vanilla fluid surfaces", () => {
 			expect(first.map((v) => v.texture)).toEqual(Array(4).fill(face === 2 ? 2 : 1));
 			expect(first.slice(0, 2).map((v) => v.uv[1])).toEqual([0.5, 0.5]);
 		}
+	});
+	it("keeps corners level against solid non-occluding blocks like glass, unlike air", () => {
+		const top = (neighbor: string) =>
+			surface({ "2,1,2": "water[level=4]", "1,1,2": neighbor }).meshes[0].geometry.boundingBox!.max.y;
+		expect(top("glass")).toBeCloseTo(top("hopper"));
+		expect(top("glass")).toBeGreaterThan(top("air"));
+		expect(top("scaffolding")).toBeCloseTo(top("air"));
 	});
 	it("treats schematic edges as air and falling fluid as 8/9 high unless covered", () => {
 		const edge = surface({ "0,0,0": "water[level=8]" }, 1, 1, 1).meshes[0];
