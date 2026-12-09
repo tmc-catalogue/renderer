@@ -359,11 +359,9 @@ export class SchematicViewer {
 			this.options.onStatus?.({ phase: "fetching", message: displayName, progress: 0 });
 			const buffer = await this.download(url);
 			this.options.onStatus?.({ phase: "building", message: this.mode, progress: 0 });
-			// the constructor's async initialize() may still be mid-flight regardless of
-			// the onRendererInitialized callback timing — wait for the manager to exist
-			for (let i = 0; i < 120 && !(r && r.schematicManager); i++) {
-				await new Promise((res) => setTimeout(res, 500));
-			}
+			// The constructor's async initialize() may still be mid-flight; a 500 ms
+			// poll for the manager here cost up to half a second per load.
+			await r?.initialized;
 			if (!r || !r.schematicManager) {
 				throw new Error("renderer initialization did not complete (schematicManager missing)");
 			}

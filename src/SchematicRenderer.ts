@@ -62,6 +62,8 @@ import { RegionInteractionHandler } from "./managers/highlight/RegionInteraction
 export class SchematicRenderer {
 	private resourcePacksInitialized = false;
 	public canvas: HTMLCanvasElement;
+	/** Settles when the constructor's asynchronous setup has finished. */
+	public readonly initialized: Promise<void>;
 	public timer: THREE.Timer;
 	public options: SchematicRendererOptions;
 	public eventEmitter: EventEmitter;
@@ -205,7 +207,7 @@ export class SchematicRenderer {
 		this.bindPointerEvents();
 
 		// Start the initialization process
-		this.initialize(schematicData, defaultResourcePacks);
+		this.initialized = this.initialize(schematicData, defaultResourcePacks);
 	}
 
 	public updateCameraPosition(): void {
