@@ -8485,7 +8485,7 @@ function mP(N) {
         layers: []
       }, I.set(B, o));
       const u = M[d];
-      for (const t of u === 2 ? [!1] : [!1, !0]) {
+      for (const t of l[d] === 0 ? [!1, !0] : [!1]) {
         const S = o.cellY.length;
         for (const e of z)
           o.positions.push(w[e * 3] + D, w[e * 3 + 1] + g, w[e * 3 + 2] + J), o.uvs.push(Z[e * 2], Z[e * 2 + 1]), o.edges.push(0, 0, 0, 0), o.corners.push(0, 0, 0, 0), o.cellY.push(y), o.darken.push(A[l[e]]), o.layers.push(CZ + u);
@@ -11691,7 +11691,7 @@ const eY = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
   async getGpuMeshBuilder() {
     if (this._gpuMeshBuilder)
       return this._gpuMeshBuilder.available || await this._gpuMeshBuilder.init() ? this._gpuMeshBuilder : null;
-    const { GpuMeshBuilder: A } = await import("./GpuMeshBuilder-84785b3f.mjs");
+    const { GpuMeshBuilder: A } = await import("./GpuMeshBuilder-13d450ab.mjs");
     return this._gpuMeshBuilder = new A(), await this._gpuMeshBuilder.init() ? this._gpuMeshBuilder : null;
   }
   /**
@@ -11921,7 +11921,7 @@ const eY = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
     return !A || JI(A) || Gi(A) && !A.includes("waterlogged=true");
   }
   async touchesFluid(A) {
-    const { hasFluid: i } = await import("./WaterMesher-c77341f1.mjs");
+    const { hasFluid: i } = await import("./WaterMesher-5b489b5a.mjs");
     if (!this.surfaceWater && !this.meshes.some((w) => w.userData.fluidMesh))
       return !1;
     const C = this.createBlockStateReader();
@@ -11961,7 +11961,7 @@ const eY = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
   async buildFluidSurface(A) {
     this.bubbleMesh = null;
     try {
-      const { buildSchematicFluidMeshes: i } = await import("./SchematicFluids-3c0c254a.mjs"), C = new mI(A.schematicWrapper), { origin: w, size: Z, occupied: l } = A.getVisibleGridVolume(), M = i(
+      const { buildSchematicFluidMeshes: i } = await import("./SchematicFluids-83fb61b8.mjs"), C = new mI(A.schematicWrapper), { origin: w, size: Z, occupied: l } = A.getVisibleGridVolume(), M = i(
         C,
         w,
         Z,
@@ -12563,7 +12563,7 @@ const eY = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
         return;
       const w = this.isMultiRegion(), Z = this.createBlockStateReader();
       let l = !1, M = !0, j = !1;
-      const { hasFluid: D } = await import("./WaterMesher-c77341f1.mjs"), g = [];
+      const { hasFluid: D } = await import("./WaterMesher-5b489b5a.mjs"), g = [];
       for (const [d, L] of C) {
         const Q = d, n = Z(Q.x, Q.y, Q.z) || "";
         l || (l = Gi(n) || Gi(L)), M && (M = this.isSurfaceOnlyState(n) && this.isSurfaceOnlyState(L)), j || (j = D(n) || D(L)), w || this.schematicWrapper.set_block(Q.x, Q.y, Q.z, L), g.push(Q);
@@ -37241,7 +37241,7 @@ class DJ {
         return l(J);
     }
     if (/^minecraft:(?:waxed_)?(?:(?:exposed|weathered|oxidized)_)?copper_golem_statue$/.test(j)) {
-      const { buildCopperGolemStatue: g } = await import("./CopperGolemModels-f98b8158.mjs"), J = await g(j, M.properties, this.assetLoader);
+      const { buildCopperGolemStatue: g } = await import("./CopperGolemModels-64d7b501.mjs"), J = await g(j, M.properties, this.assetLoader);
       return l(J);
     }
     if (this.pureBlockEntityMap[j]) {
