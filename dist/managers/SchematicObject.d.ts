@@ -26,6 +26,8 @@ export declare class SchematicObject extends EventEmitter {
     private surfaceMaterials;
     private endPortalMaterial?;
     private surfaceClip;
+    /** Water faces depth-sorted inside each section's blended surface mesh. */
+    private surfaceWater;
     private animatedSurfaces;
     private surfaceViewBox;
     private editQueue;

@@ -25,12 +25,36 @@ export declare function makeGlassMaterial(map: THREE.Texture, connected: boolean
 }, source?: THREE.Material): THREE.MeshBasicMaterial;
 /** Texture units a section's blended surfaces may share (WebGL2 guarantees 16). */
 export declare const MAX_SURFACE_LAYERS = 15;
+export interface SurfaceFluid {
+    material: THREE.ShaderMaterial;
+    clip: {
+        value: THREE.Vector2;
+    };
+    batch: Batch;
+}
 /**
  * One material sampling every blended surface texture of a section, so all of
  * its translucent faces (portal, slime, honey, stained glass) are drawn as one
  * depth-sorted mesh instead of mesh-ordered layers.
  */
-export declare function sortedSurfaceMaterial(layers: THREE.Material[]): THREE.MeshBasicMaterial;
+export declare function sortedSurfaceMaterial(layers: THREE.Material[], fluid?: Omit<SurfaceFluid, "batch">): THREE.MeshBasicMaterial;
+/** Water faces join the section's sorted surfaces, keyed like glass by their cell. */
+export declare function fluidSurfaceBatches(meshes: THREE.Mesh[]): Map<string, Batch>;
+interface Batch {
+    material: THREE.Material;
+    section: string;
+    positions: number[];
+    uvs: number[];
+    edges: number[];
+    corners: number[];
+    cellY: number[];
+    darken: number[];
+    indices: number[];
+    centers: number[];
+    /** Per-vertex layer ids, for faces outside the material's sampler list. */
+    layers?: number[];
+}
 /** Called once per occupied section. Work scales with surface cells, not bounds. */
-export declare function buildGlassMeshes(getBlock: GetBlock, cells: Iterable<SurfaceCell>, templates: ReadonlyMap<string, SurfaceFace[]>, materials: ReadonlyMap<string, THREE.Material>): THREE.Mesh[];
+export declare function buildGlassMeshes(getBlock: GetBlock, cells: Iterable<SurfaceCell>, templates: ReadonlyMap<string, SurfaceFace[]>, materials: ReadonlyMap<string, THREE.Material>, fluid?: SurfaceFluid): THREE.Mesh[];
+export {};
 //# sourceMappingURL=ConnectedGlass.d.ts.map
