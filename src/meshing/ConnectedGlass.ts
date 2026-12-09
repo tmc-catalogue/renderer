@@ -11,8 +11,21 @@ export function isGlass(state: string): boolean {
 	return /^(glass|glass_pane|tinted_glass|[a-z_]+_stained_glass(?:_pane)?)$/.test(baseName(state));
 }
 
+/** Blended full blocks that, like glass, hide their faces against the same block. */
+function isHalfTransparent(state: string): boolean {
+	return /^(slime_block|honey_block|ice|frosted_ice)$/.test(baseName(state));
+}
+
+/**
+ * Blended blocks share one depth-sorted pass: separate meshes can only be ordered
+ * as a whole, so slime behind a portal painted over it from every angle.
+ */
 export function isSurfaceBlock(state: string): boolean {
-	return isGlass(state) || /^(nether_portal|end_portal)$/.test(baseName(state));
+	return (
+		isGlass(state) ||
+		isHalfTransparent(state) ||
+		/^(nether_portal|end_portal)$/.test(baseName(state))
+	);
 }
 
 export interface SurfaceFace {
@@ -227,6 +240,7 @@ export function makeGlassMaterial(
 		source?.opacity ?? 1,
 		split ? "translucent" : "all"
 	);
+	if (material.transparent) material.userData.surfaceLayer = { map, connected, split, clip };
 	if (split) {
 		const highlight = createGlassPass(map, connected, clip, false, 0, 1, "opaque");
 		highlight.userData.surfaceCacheOwned = true;
@@ -235,6 +249,39 @@ export function makeGlassMaterial(
 	}
 	return material;
 }
+
+const SURFACE_VERTEX_HEAD = `
+attribute vec4 aEdges;
+attribute vec4 aCorners;
+attribute float aCellY;
+attribute float aDarken;
+varying vec4 vEdges;
+varying vec4 vCorners;
+varying float vCellY;
+varying float vShade;`;
+const SURFACE_VERTEX_BODY = `
+vEdges = aEdges; vCorners = aCorners; vCellY = aCellY; vShade = 1.0 - aDarken;`;
+const SURFACE_FRAGMENT_HEAD = `
+uniform vec2 uLayerClip;
+varying vec4 vEdges;
+varying vec4 vCorners;
+varying float vCellY;
+varying float vShade;
+// Remove only shared borders; keep tint, highlights, outside edges, and the
+// corner of an L-shaped opening when its diagonal neighbor is missing.
+vec2 connectGlass(vec2 glassUv) {
+  bvec4 edge = bvec4(glassUv.x < 0.0625, glassUv.x > 0.9375, glassUv.y < 0.0625, glassUv.y > 0.9375);
+  bool corner = (edge.x && edge.z && vCorners.x < 0.5) || (edge.y && edge.z && vCorners.y < 0.5) || (edge.x && edge.w && vCorners.z < 0.5) || (edge.y && edge.w && vCorners.w < 0.5);
+  if (!corner) {
+    if (edge.x && vEdges.x > 0.5) glassUv.x = 0.09375;
+    if (edge.y && vEdges.y > 0.5) glassUv.x = 0.90625;
+    if (edge.z && vEdges.z > 0.5) glassUv.y = 0.09375;
+    if (edge.w && vEdges.w > 0.5) glassUv.y = 0.90625;
+  }
+  return glassUv;
+}`;
+const LAYER_CLIP = `#include <clipping_planes_fragment>
+if (uLayerClip.x > 0.5 && vCellY > uLayerClip.y) discard;`;
 
 function createGlassPass(
 	map: THREE.Texture,
@@ -260,52 +307,16 @@ function createGlassPass(
 	material.onBeforeCompile = (shader) => {
 		shader.uniforms.uLayerClip = uLayerClip;
 		shader.vertexShader = shader.vertexShader
-			.replace(
-				"#include <common>",
-				`#include <common>
-attribute vec4 aEdges;
-attribute vec4 aCorners;
-attribute float aCellY;
-varying vec4 vEdges;
-varying vec4 vCorners;
-varying float vCellY;`
-			)
-			.replace(
-				"#include <begin_vertex>",
-				`#include <begin_vertex>
-vEdges = aEdges; vCorners = aCorners; vCellY = aCellY;`
-			);
+			.replace("#include <common>", `#include <common>${SURFACE_VERTEX_HEAD}`)
+			.replace("#include <begin_vertex>", `#include <begin_vertex>${SURFACE_VERTEX_BODY}`);
 		shader.fragmentShader = shader.fragmentShader
+			.replace("#include <common>", `#include <common>${SURFACE_FRAGMENT_HEAD}`)
+			.replace("#include <clipping_planes_fragment>", LAYER_CLIP)
 			.replace(
-				"#include <common>",
-				`#include <common>
-uniform vec2 uLayerClip;
-varying vec4 vEdges;
-varying vec4 vCorners;
-varying float vCellY;`
-			)
-			.replace(
-				"#include <clipping_planes_fragment>",
-				`#include <clipping_planes_fragment>
-if (uLayerClip.x > 0.5 && vCellY > uLayerClip.y) discard;`
-			);
-		if (connected)
-			shader.fragmentShader = shader.fragmentShader.replace(
 				"#include <map_fragment>",
-				`
-vec2 glassUv = vMapUv;
-// Remove only shared borders; keep tint, highlights, outside edges, and the
-// corner of an L-shaped opening when its diagonal neighbor is missing.
-bvec4 edge = bvec4(glassUv.x < 0.0625, glassUv.x > 0.9375, glassUv.y < 0.0625, glassUv.y > 0.9375);
-bool corner = (edge.x && edge.z && vCorners.x < 0.5) || (edge.y && edge.z && vCorners.y < 0.5) || (edge.x && edge.w && vCorners.z < 0.5) || (edge.y && edge.w && vCorners.w < 0.5);
-if (!corner) {
-  if (edge.x && vEdges.x > 0.5) glassUv.x = 0.09375;
-  if (edge.y && vEdges.y > 0.5) glassUv.x = 0.90625;
-  if (edge.z && vEdges.z > 0.5) glassUv.y = 0.09375;
-  if (edge.w && vEdges.w > 0.5) glassUv.y = 0.90625;
-}
-diffuseColor *= texture2D(map, glassUv);
-`
+				connected
+					? "diffuseColor *= texture2D(map, connectGlass(vMapUv));\ndiffuseColor.rgb *= vShade;"
+					: "#include <map_fragment>\ndiffuseColor.rgb *= vShade;"
 			);
 		if (part !== "all") {
 			// The map (including connected-edge UV remapping) has already been sampled.
@@ -324,15 +335,196 @@ if (glassSourceAlpha ${part === "opaque" ? "<" : ">="} 0.999) discard;`
 	return material;
 }
 
+/** Texture units a section's blended surfaces may share (WebGL2 guarantees 16). */
+export const MAX_SURFACE_LAYERS = 15;
+const sortedMaterials = new Map<string, THREE.MeshBasicMaterial>();
+
+/**
+ * One material sampling every blended surface texture of a section, so all of
+ * its translucent faces (portal, slime, honey, stained glass) are drawn as one
+ * depth-sorted mesh instead of mesh-ordered layers.
+ */
+export function sortedSurfaceMaterial(layers: THREE.Material[]): THREE.MeshBasicMaterial {
+	const key = layers.map((layer) => layer.uuid).join(",");
+	const cached = sortedMaterials.get(key);
+	if (cached) return cached;
+	const info = layers.map((layer) => layer.userData.surfaceLayer);
+	const material = new THREE.MeshBasicMaterial({
+		transparent: true,
+		depthWrite: false,
+		alphaTest: Math.min(...layers.map((layer) => layer.alphaTest)),
+		side: THREE.FrontSide,
+	});
+	material.userData.surfaceTransparent = true;
+	material.userData.surfaceCacheOwned = true;
+	const maps: THREE.Texture[] = info.map((layer) => layer.map);
+	const uniforms = {
+		uLayerClip: info[0].clip,
+		uSurfaceMaps: { value: maps },
+		uSurfaceTransforms: { value: maps.map(() => new THREE.Matrix3()) },
+		uSurfaceFlags: {
+			value: info.map((layer) => (layer.connected ? 1 : 0) + (layer.split ? 2 : 0)),
+		},
+		uSurfaceOpacity: { value: layers.map((layer) => layer.opacity) },
+	};
+	Object.assign(material, { uniforms });
+	// Animated sprites advance through their texture transforms.
+	material.onBeforeRender = () => {
+		maps.forEach((map, i) => {
+			if (map.matrixAutoUpdate) map.updateMatrix();
+			uniforms.uSurfaceTransforms.value[i].copy(map.matrix);
+		});
+	};
+	const n = layers.length;
+	material.onBeforeCompile = (shader) => {
+		Object.assign(shader.uniforms, uniforms);
+		shader.vertexShader = shader.vertexShader
+			.replace(
+				"#include <common>",
+				`#include <common>${SURFACE_VERTEX_HEAD}
+attribute float aSurfaceLayer;
+flat varying int vSurfaceLayer;
+varying vec2 vSurfaceUv;`
+			)
+			.replace(
+				"#include <begin_vertex>",
+				`#include <begin_vertex>${SURFACE_VERTEX_BODY}
+vSurfaceLayer = int(aSurfaceLayer + 0.5); vSurfaceUv = uv;`
+			);
+		const taps = Array.from(
+			{ length: n },
+			(_, i) => `  if (i == ${i}) return textureGrad(uSurfaceMaps[${i}], uv, dx, dy);`
+		).join("\n");
+		shader.fragmentShader = shader.fragmentShader
+			.replace(
+				"#include <common>",
+				`#include <common>${SURFACE_FRAGMENT_HEAD}
+uniform sampler2D uSurfaceMaps[${n}];
+uniform mat3 uSurfaceTransforms[${n}];
+uniform float uSurfaceFlags[${n}];
+uniform float uSurfaceOpacity[${n}];
+flat varying int vSurfaceLayer;
+varying vec2 vSurfaceUv;
+// Sampler arrays need constant indices; gradients come from uniform control flow.
+vec4 sampleSurface(int i, vec2 uv, vec2 dx, vec2 dy) {
+${taps}
+  return vec4(0.0);
+}`
+			)
+			.replace("#include <clipping_planes_fragment>", LAYER_CLIP)
+			.replace(
+				"#include <map_fragment>",
+				`mat3 surfaceTransform = uSurfaceTransforms[vSurfaceLayer];
+vec2 surfaceDx = mat2(surfaceTransform) * dFdx(vSurfaceUv);
+vec2 surfaceDy = mat2(surfaceTransform) * dFdy(vSurfaceUv);
+float surfaceFlags = uSurfaceFlags[vSurfaceLayer];
+vec2 surfaceUv = mod(surfaceFlags, 2.0) > 0.5 ? connectGlass(vSurfaceUv) : vSurfaceUv;
+vec4 surfaceTexel = sampleSurface(vSurfaceLayer, (surfaceTransform * vec3(surfaceUv, 1.0)).xy, surfaceDx, surfaceDy);
+// Opaque texels of mixed-alpha glass belong to its depth-writing highlight pass.
+if (opacity <= 0.0 || (surfaceFlags > 1.5 && surfaceTexel.a >= 0.999)) discard;
+surfaceTexel.a *= uSurfaceOpacity[vSurfaceLayer];
+diffuseColor *= surfaceTexel;
+diffuseColor.rgb *= vShade;`
+			);
+	};
+	material.customProgramCacheKey = () => `sorted-surfaces-${n}`;
+	sortedMaterials.set(key, material);
+	const release = () => {
+		sortedMaterials.delete(key);
+		material.dispose();
+	};
+	for (const layer of layers) layer.addEventListener("dispose", release);
+	material.addEventListener("dispose", () => {
+		sortedMaterials.delete(key);
+		for (const layer of layers) layer.removeEventListener("dispose", release);
+	});
+	return material;
+}
+
+/** Vanilla directional face shading for blended full blocks (glass stays unshaded). */
+function faceDarkening(normal: THREE.Vector3): number {
+	const ax = Math.abs(normal.x),
+		ay = Math.abs(normal.y),
+		az = Math.abs(normal.z);
+	const shade = ay >= ax && ay >= az ? (normal.y > 0 ? 1 : 0.5) : az >= ax ? 0.8 : 0.6;
+	return 1 - shade;
+}
+
 interface Batch {
 	material: THREE.Material;
+	section: string;
 	positions: number[];
 	uvs: number[];
 	edges: number[];
 	corners: number[];
 	cellY: number[];
+	darken: number[];
 	indices: number[];
 	centers: number[];
+}
+
+function batchGeometry(batches: Batch[]): THREE.BufferGeometry {
+	const concat = (pick: (b: Batch) => number[]) => batches.flatMap(pick);
+	const geometry = new THREE.BufferGeometry();
+	geometry.setAttribute(
+		"position",
+		new THREE.Float32BufferAttribute(
+			concat((b) => b.positions),
+			3
+		)
+	);
+	geometry.setAttribute(
+		"uv",
+		new THREE.Float32BufferAttribute(
+			concat((b) => b.uvs),
+			2
+		)
+	);
+	geometry.setAttribute(
+		"aEdges",
+		new THREE.Uint8BufferAttribute(
+			concat((b) => b.edges),
+			4
+		)
+	);
+	geometry.setAttribute(
+		"aCorners",
+		new THREE.Uint8BufferAttribute(
+			concat((b) => b.corners),
+			4
+		)
+	);
+	geometry.setAttribute(
+		"aCellY",
+		new THREE.Float32BufferAttribute(
+			concat((b) => b.cellY),
+			1
+		)
+	);
+	geometry.setAttribute(
+		"aDarken",
+		new THREE.Float32BufferAttribute(
+			concat((b) => b.darken),
+			1
+		)
+	);
+	if (batches.length > 1)
+		geometry.setAttribute(
+			"aSurfaceLayer",
+			new THREE.Float32BufferAttribute(
+				batches.flatMap((b, layer) => Array(b.cellY.length).fill(layer)),
+				1
+			)
+		);
+	const indices: number[] = [];
+	let base = 0;
+	for (const b of batches) {
+		for (const i of b.indices) indices.push(base + i);
+		base += b.cellY.length;
+	}
+	geometry.setIndex(indices);
+	geometry.computeBoundingSphere();
+	return geometry;
 }
 
 /** Called once per occupied section. Work scales with surface cells, not bounds. */
@@ -348,13 +540,15 @@ export function buildGlassMeshes(
 		const faces = templates.get(state);
 		if (!faces) continue;
 		const glass = isGlass(state);
+		const shaded = isHalfTransparent(state);
+		const culled = glass || shaded;
 		for (const face of faces) {
 			const info = prepareFace(face),
 				offset = info.offset;
 			const neighbor = getBlock(x + offset.x, y + offset.y, z + offset.z) || "";
 			const neighborFaces = templates.get(neighbor);
 			if (
-				glass &&
+				culled &&
 				neighborFaces &&
 				names.get(state) === names.get(neighbor) &&
 				hiddenGlassFace(face, neighborFaces)
@@ -365,22 +559,26 @@ export function buildGlassMeshes(
 				: [0, 0, 0, 0, 0, 0, 0, 0];
 			const material = materials.get(face.texture);
 			if (!material) continue;
-			const key = `${material.uuid}:${x >> 4},${y >> 4},${z >> 4}`;
+			const section = `${x >> 4},${y >> 4},${z >> 4}`;
+			const key = `${material.uuid}:${section}`;
 			let batch = batches.get(key);
 			if (!batch) {
 				batch = {
 					material,
+					section,
 					positions: [],
 					uvs: [],
 					edges: [],
 					corners: [],
 					cellY: [],
+					darken: [],
 					indices: [],
 					centers: [],
 				};
 				batches.set(key, batch);
 			}
-			const base = batch.positions.length / 3;
+			const base = batch.cellY.length;
+			const darken = shaded ? faceDarkening(face.normal) : 0;
 			for (const k of info.vertices) {
 				const p = face.positions[k];
 				batch.positions.push(p.x + x, p.y + y, p.z + z);
@@ -388,6 +586,7 @@ export function buildGlassMeshes(
 				batch.edges.push(connection[0], connection[1], connection[2], connection[3]);
 				batch.corners.push(connection[4], connection[5], connection[6], connection[7]);
 				batch.cellY.push(y);
+				batch.darken.push(darken);
 			}
 			for (const i of info.indices) batch.indices.push(base + i);
 			batch.centers.push(
@@ -397,29 +596,34 @@ export function buildGlassMeshes(
 			);
 		}
 	}
-	return [...batches.values()].flatMap((b) => {
-		const geometry = new THREE.BufferGeometry();
-		geometry.setAttribute("position", new THREE.Float32BufferAttribute(b.positions, 3));
-		geometry.setAttribute("uv", new THREE.Float32BufferAttribute(b.uvs, 2));
-		geometry.setAttribute("aEdges", new THREE.Uint8BufferAttribute(b.edges, 4));
-		geometry.setAttribute("aCorners", new THREE.Uint8BufferAttribute(b.corners, 4));
-		geometry.setAttribute("aCellY", new THREE.Float32BufferAttribute(b.cellY, 1));
-		geometry.setIndex(b.indices);
-		geometry.computeBoundingSphere();
-		const centers = new Float32Array(b.centers);
-		const build = (g: THREE.BufferGeometry, material: THREE.Material, name: string) => {
-			const mesh = new THREE.Mesh(g, material);
-			mesh.name = name;
-			mesh.userData.surfaceMesh = true;
-			installSurfaceSorting(mesh, centers, true);
-			return mesh;
-		};
-		// Even cutout glass can be faded by a schematic's opacity control. Sort
-		// only once it actually needs blending, keeping the common cutout path fast.
-		const mesh = build(geometry, b.material, "connected-glass-and-portals");
+	const build = (batches: Batch[], material: THREE.Material, name: string) => {
+		const mesh = new THREE.Mesh(batchGeometry(batches), material);
+		mesh.name = name;
+		mesh.userData.surfaceMesh = true;
+		installSurfaceSorting(mesh, new Float32Array(batches.flatMap((b) => b.centers)), true);
+		return mesh;
+	};
+	const meshes: THREE.Mesh[] = [];
+	const blended = new Map<string, Batch[]>();
+	for (const b of batches.values()) {
 		const highlight = opaqueHighlights.get(b.material);
-		return highlight
-			? [build(geometry.clone(), highlight, "glass-opaque-highlights"), mesh]
-			: [mesh];
-	});
+		if (highlight) meshes.push(build([b], highlight, "glass-opaque-highlights"));
+		if (b.material.userData.surfaceLayer) {
+			const section = blended.get(b.section) ?? [];
+			blended.set(b.section, section);
+			section.push(b);
+		} else {
+			// Even cutout glass can be faded by a schematic's opacity control. Sort
+			// only once it actually needs blending, keeping the common cutout path fast.
+			meshes.push(build([b], b.material, "connected-glass-and-portals"));
+		}
+	}
+	for (const section of blended.values())
+		for (let i = 0; i < section.length; i += MAX_SURFACE_LAYERS) {
+			const group = section.slice(i, i + MAX_SURFACE_LAYERS);
+			meshes.push(
+				build(group, sortedSurfaceMaterial(group.map((b) => b.material)), "translucent-surfaces")
+			);
+		}
+	return meshes;
 }

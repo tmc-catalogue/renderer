@@ -191,10 +191,7 @@ describe("connected glass surfaces", () => {
 		const [opaque, blend] = isolated.map((mesh) => mesh.material as THREE.Material);
 		expect(opaque).toMatchObject({ transparent: false, depthWrite: true });
 		expect(blend).toMatchObject({ transparent: true, depthWrite: false });
-		for (const [pass, operator] of [
-			[opaque, "<"],
-			[blend, ">="],
-		] as const) {
+		const compile = (pass: THREE.Material) => {
 			const shader = {
 				uniforms: {},
 				vertexShader: "#include <common>\n#include <begin_vertex>",
@@ -202,16 +199,58 @@ describe("connected glass surfaces", () => {
 					"#include <common>\n#include <clipping_planes_fragment>\n#include <map_fragment>\n#include <color_fragment>",
 			};
 			pass.onBeforeCompile(shader as any, null as any);
-			expect(shader.fragmentShader).toContain(`if (glassSourceAlpha ${operator} 0.999) discard;`);
-		}
+			return shader.fragmentShader;
+		};
+		expect(compile(opaque)).toContain("if (glassSourceAlpha < 0.999) discard;");
+		expect(compile(blend)).toContain("surfaceFlags > 1.5 && surfaceTexel.a >= 0.999)) discard;");
 		material.dispose();
 		texture.dispose();
 		isolated.forEach((mesh) => mesh.geometry.dispose());
 	});
-	it("only takes ownership of glass and actual portal blocks", () => {
+	it("only takes ownership of glass, blended full blocks and actual portal blocks", () => {
 		expect(isSurfaceBlock("minecraft:nether_portal[axis=z]")).toBe(true);
 		expect(isSurfaceBlock("minecraft:end_portal")).toBe(true);
+		expect(isSurfaceBlock("minecraft:slime_block")).toBe(true);
+		expect(isSurfaceBlock("minecraft:honey_block")).toBe(true);
 		expect(isSurfaceBlock("minecraft:end_portal_frame[eye=true]")).toBe(false);
+		expect(isSurfaceBlock("minecraft:packed_ice")).toBe(false);
+	});
+	it("depth-sorts a section's portal, slime and honey faces as one mesh", () => {
+		const blended = () =>
+			makeGlassMaterial(
+				new THREE.Texture(),
+				false,
+				undefined,
+				new THREE.MeshStandardMaterial({ transparent: true, alphaTest: 0.01, depthWrite: false })
+			);
+		const cells: Array<[number, number, number, string]> = [
+			[0, 0, 0, "minecraft:nether_portal[axis=x]"],
+			[0, 0, 1, "minecraft:slime_block"],
+			[0, 0, 2, "minecraft:slime_block"],
+			[1, 0, 1, "minecraft:honey_block"],
+		];
+		const blocks = new Map(cells.map(([x, y, z, s]) => [`${x},${y},${z}`, s]));
+		const templates = new Map(cells.map(([, , , s]) => [s, faces(s.replace("minecraft:", ""))]));
+		const materials = new Map(
+			[...templates.values()].flat().map((f) => [f.texture, blended()] as const)
+		);
+		const meshes = buildGlassMeshes(
+			(x, y, z) => blocks.get(`${x},${y},${z}`),
+			cells.map(([x, y, z, state]) => ({ x, y, z, state })),
+			templates,
+			materials
+		);
+		expect(meshes.map((m) => m.name)).toEqual(["translucent-surfaces"]);
+		const [mesh] = meshes;
+		// Six portal faces, two slime cubes sharing one hidden face pair, one honey cube.
+		expect(mesh.geometry.index!.count / 6).toBe(6 + 10 + 6);
+		const layers = new Set(mesh.geometry.getAttribute("aSurfaceLayer").array);
+		expect(layers).toEqual(new Set([0, 1, 2]));
+		const darken = mesh.geometry.getAttribute("aDarken").array;
+		expect(Math.max(...darken)).toBeCloseTo(0.5);
+		expect(mesh.material).toMatchObject({ transparent: true, depthWrite: false });
+		materials.forEach((m) => m.dispose());
+		mesh.geometry.dispose();
 	});
 });
 

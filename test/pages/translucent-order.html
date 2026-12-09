@@ -1,0 +1,34 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Translucent ordering</title>
+<style>html,body{margin:0;height:100%;background:#0f1117;color:#e7edf8;font:14px system-ui}#report{position:absolute;top:0;left:0;margin:0;padding:8px;z-index:1}#mount{position:absolute;inset:0}</style></head>
+<body><pre id="report">Loading…</pre><div id="mount"></div>
+<script type="module">
+// Nether portals beside slime, honey and stained glass: blended surfaces from
+// different passes must composite in depth order from every view.
+import { createSchematicViewer } from "../../src/viewer";
+import { SchematicWrapper, initializeNucleationWasm } from "../../src/nucleationExports";
+const params = new URLSearchParams(location.search);
+const report = document.getElementById("report");
+const viewer = createSchematicViewer(document.getElementById("mount"), {
+ mode: params.get("mode") || "gpu", vanillaPackUrl: "pack.zip", background: "#0f1117",
+});
+window.viewer = viewer;
+report.textContent = "init…"; await viewer.init(); report.textContent = "building…";
+await initializeNucleationWasm();
+const w = new SchematicWrapper();
+const set = (x, y, z, state) => w.set_block(x, y, z, state);
+// Portal A (z=2) with slime/honey behind it; portal B (z=4) behind slime/honey.
+for (const [x0, z] of [[0, 2], [5, 4]])
+ for (let x = x0; x < x0 + 4; x++) for (let y = 0; y < 5; y++) {
+  const edge = x === x0 || x === x0 + 3 || y === 0 || y === 4;
+  set(x, y, z, edge ? "minecraft:obsidian" : "minecraft:nether_portal[axis=x]");
+ }
+set(1, 1, 3, "minecraft:slime_block"); set(2, 1, 3, "minecraft:honey_block");
+set(1, 3, 3, "minecraft:honey_block"); set(2, 3, 3, "minecraft:slime_block");
+set(6, 2, 2, "minecraft:slime_block"); set(7, 2, 2, "minecraft:honey_block");
+set(6, 1, 2, "minecraft:lime_stained_glass"); set(7, 3, 2, "minecraft:ice");
+const url = URL.createObjectURL(new Blob([w.to_litematic()]));
+report.textContent = "loading…"; try { await viewer.load(url, "translucent-order.litematic"); } catch (e) { report.textContent = "FAIL " + e.stack; throw e; }
+report.textContent = `${params.get("mode") || "gpu"} READY`;
+window.ready = true;
+</script></body></html>

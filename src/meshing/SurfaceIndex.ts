@@ -11,7 +11,7 @@ export interface SurfaceCell {
 export const surfaceSectionKey = (x: number, y: number, z: number) =>
 	`${Math.floor(x / 16)},${Math.floor(y / 16)},${Math.floor(z / 16)}`;
 
-/** Only glass and portal cells are retained. Empty space never allocates a dense grid. */
+/** Only surface-pass cells (glass, blended blocks, portals) are retained. Empty space never allocates a dense grid. */
 export class SurfaceIndex {
 	readonly sections = new Map<string, Map<number, SurfaceCell>>();
 	private lastKey = "";
