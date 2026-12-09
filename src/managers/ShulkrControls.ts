@@ -118,13 +118,21 @@ export class ShulkrControls extends EventEmitter {
 		this.velocity.lerp(target, k);
 		if (this.velocity.lengthSq() < 1e-6) return;
 
-		// camera-space -> world-space (full 3D forward, pitch included — shulkr flies where you look)
+		// like creative flight: W/S/A/D stay level along the view's heading, so looking
+		// down doesn't dive into the build; only Space/Shift change height
 		const camera = this.getCamera() as THREE.Object3D;
 		if (!camera) return;
-		const move = this.velocity
-			.clone()
-			.multiplyScalar(Math.min(dt, 0.1))
-			.applyQuaternion(camera.quaternion);
+		const ahead = camera.getWorldDirection(new THREE.Vector3()).setY(0);
+		// looking straight down: the camera's up vector points where "forward" is
+		if (ahead.lengthSq() < 1e-6) ahead.set(0, 1, 0).applyQuaternion(camera.quaternion).setY(0);
+		ahead.normalize();
+		const right = new THREE.Vector3().crossVectors(ahead, camera.up).normalize();
+		const v = this.velocity;
+		const move = new THREE.Vector3()
+			.addScaledVector(right, v.x)
+			.addScaledVector(ahead, -v.z)
+			.addScaledVector(camera.up, v.y)
+			.multiplyScalar(Math.min(dt, 0.1));
 		camera.position.add(move);
 
 		// move the orbit target with the camera so the orbit rig translates as one body
