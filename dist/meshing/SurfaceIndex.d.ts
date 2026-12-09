@@ -7,7 +7,7 @@ export interface SurfaceCell {
     state: string;
 }
 export declare const surfaceSectionKey: (x: number, y: number, z: number) => string;
-/** Only glass and portal cells are retained. Empty space never allocates a dense grid. */
+/** Only surface-pass cells (glass, blended blocks, portals) are retained. Empty space never allocates a dense grid. */
 export declare class SurfaceIndex {
     readonly sections: Map<string, Map<number, SurfaceCell>>;
     private lastKey;

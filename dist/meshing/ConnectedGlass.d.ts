@@ -3,6 +3,10 @@ import type { ProcessedBlockGeometry } from "../types";
 import type { GetBlock } from "./WaterMesher";
 import type { SurfaceCell } from "./SurfaceIndex";
 export declare function isGlass(state: string): boolean;
+/**
+ * Blended blocks share one depth-sorted pass: separate meshes can only be ordered
+ * as a whole, so slime behind a portal painted over it from every angle.
+ */
 export declare function isSurfaceBlock(state: string): boolean;
 export interface SurfaceFace {
     positions: THREE.Vector3[];
@@ -19,6 +23,14 @@ export declare function glassConnections(face: SurfaceFace, state: string, x: nu
 export declare function makeGlassMaterial(map: THREE.Texture, connected: boolean, clip?: {
     value: THREE.Vector2;
 }, source?: THREE.Material): THREE.MeshBasicMaterial;
+/** Texture units a section's blended surfaces may share (WebGL2 guarantees 16). */
+export declare const MAX_SURFACE_LAYERS = 15;
+/**
+ * One material sampling every blended surface texture of a section, so all of
+ * its translucent faces (portal, slime, honey, stained glass) are drawn as one
+ * depth-sorted mesh instead of mesh-ordered layers.
+ */
+export declare function sortedSurfaceMaterial(layers: THREE.Material[]): THREE.MeshBasicMaterial;
 /** Called once per occupied section. Work scales with surface cells, not bounds. */
 export declare function buildGlassMeshes(getBlock: GetBlock, cells: Iterable<SurfaceCell>, templates: ReadonlyMap<string, SurfaceFace[]>, materials: ReadonlyMap<string, THREE.Material>): THREE.Mesh[];
 //# sourceMappingURL=ConnectedGlass.d.ts.map
