@@ -797,6 +797,8 @@ export class Cubane {
 
 		if (this.pureBlockEntityMap[blockId]) {
 			const entityMesh = await this.getEntityMesh(this.pureBlockEntityMap[blockId], useCache);
+			const dyed = /^minecraft:([a-z_]+)_shulker_box$/.exec(blockId);
+			if (dyed) await this.recolorShulker(entityMesh, dyed[1]);
 
 			// For pure entities, the entityMesh is the final block mesh.
 			// It might already have its own internal origin and structure.
@@ -1029,6 +1031,40 @@ export class Cubane {
 	/**
 	 * Check if an entity mesh is cached
 	 */
+	/** The shulker GLB bakes in the undyed texture; dyed boxes use the pack's per-color one. */
+	private async recolorShulker(root: THREE.Object3D, color: string): Promise<void> {
+		let texture: THREE.Texture | null = null;
+		try {
+			texture = await this.assetLoader.getTexture(`entity/shulker/shulker_${color}`);
+		} catch {
+			return;
+		}
+		if (!texture || !(texture as THREE.Texture).isTexture) return;
+		root.traverse((child) => {
+			const mesh = child as THREE.Mesh;
+			if (!mesh.isMesh) return;
+			mesh.material = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).map(
+				(source) => {
+					const material = source.clone() as THREE.MeshStandardMaterial;
+					const original = material.map;
+					if (original) {
+						// glTF samplers don't flip; match the baked texture's sampling exactly
+						const map = texture!.clone();
+						map.flipY = original.flipY;
+						map.colorSpace = original.colorSpace;
+						map.magFilter = map.minFilter = THREE.NearestFilter;
+						map.generateMipmaps = false;
+						map.needsUpdate = true;
+						material.map = map;
+					}
+					return material;
+				}
+			) as any;
+			if ((mesh.material as THREE.Material[]).length === 1)
+				mesh.material = (mesh.material as THREE.Material[])[0];
+		});
+	}
+
 	public isEntityMeshCached(entityType: string): boolean {
 		return this.entityMeshCache.has(entityType);
 	}
