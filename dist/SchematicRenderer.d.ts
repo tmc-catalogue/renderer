@@ -30,6 +30,8 @@ import { RegionInteractionHandler } from "./managers/highlight/RegionInteraction
 export declare class SchematicRenderer {
     private resourcePacksInitialized;
     canvas: HTMLCanvasElement;
+    /** Settles when the constructor's asynchronous setup has finished. */
+    readonly initialized: Promise<void>;
     timer: THREE.Timer;
     options: SchematicRendererOptions;
     eventEmitter: EventEmitter;

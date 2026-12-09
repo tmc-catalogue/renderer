@@ -106,6 +106,7 @@ export declare class SchematicViewer {
     unload(): Promise<void>;
     private download;
     private doLoad;
+    private frameLoaded;
     /** Switch build mode (rebuilds the current schematic). */
     setMode(mode: ViewerMode): Promise<void>;
     private setupNavigation;
