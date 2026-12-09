@@ -492,9 +492,7 @@ export function buildFluidMeshes(
 			geo.computeBoundingBox();
 			const mesh = new THREE.Mesh(geo, mat);
 			mesh.name = `fluid:${KIND_NAME[k]}`;
-			mesh.userData.animatedSurface = ["uTex", "uFlowTex", "uOverlayTex"].some((key) =>
-				hasFluidAnimation(mat.uniforms[key].value)
-			);
+			mesh.userData.animatedSurface = mat.userData.animated();
 			mesh.frustumCulled = true;
 			mesh.onBeforeRender = () => updateMaterialTime(mat, performance.now() / 1000);
 			if (k === K_WATER) {
@@ -581,6 +579,10 @@ export function createFluidMaterial(
 	});
 	mat.userData.kind = kind;
 	mat.userData.fluidAlpha = mat.uniforms.uAlpha.value;
+	// Sorted surface meshes that absorb water faces drive it through these.
+	mat.userData.updateFrames = () => updateMaterialTime(mat, performance.now() / 1000);
+	mat.userData.animated = () =>
+		["uTex", "uFlowTex", "uOverlayTex"].some((key) => hasFluidAnimation(mat.uniforms[key].value));
 	if (textures) sources.set(mat, textures);
 	live.add(mat);
 	mat.addEventListener("dispose", () => live.delete(mat));

@@ -337,6 +337,15 @@ if (glassSourceAlpha ${part === "opaque" ? "<" : ">="} 0.999) discard;`
 
 /** Texture units a section's blended surfaces may share (WebGL2 guarantees 16). */
 export const MAX_SURFACE_LAYERS = 15;
+/** Water takes three units (still, flow, overlay) and these layer ids. */
+const FLUID_UNITS = 3;
+const FLUID_LAYER = 32;
+
+export interface SurfaceFluid {
+	material: THREE.ShaderMaterial;
+	clip: { value: THREE.Vector2 };
+	batch: Batch;
+}
 const sortedMaterials = new Map<string, THREE.MeshBasicMaterial>();
 
 /**
@@ -344,28 +353,48 @@ const sortedMaterials = new Map<string, THREE.MeshBasicMaterial>();
  * its translucent faces (portal, slime, honey, stained glass) are drawn as one
  * depth-sorted mesh instead of mesh-ordered layers.
  */
-export function sortedSurfaceMaterial(layers: THREE.Material[]): THREE.MeshBasicMaterial {
-	const key = layers.map((layer) => layer.uuid).join(",");
+export function sortedSurfaceMaterial(
+	layers: THREE.Material[],
+	fluid?: Omit<SurfaceFluid, "batch">
+): THREE.MeshBasicMaterial {
+	const sources = fluid ? [...layers, fluid.material] : layers;
+	const key = sources.map((layer) => layer.uuid).join(",");
 	const cached = sortedMaterials.get(key);
 	if (cached) return cached;
 	const info = layers.map((layer) => layer.userData.surfaceLayer);
 	const material = new THREE.MeshBasicMaterial({
 		transparent: true,
 		depthWrite: false,
-		alphaTest: Math.min(...layers.map((layer) => layer.alphaTest)),
+		alphaTest: layers.length ? Math.min(...layers.map((layer) => layer.alphaTest)) : 0.01,
 		side: THREE.FrontSide,
+		// Hosts of waterlogged faces win coplanar ties, as in the fluid pass.
+		polygonOffset: !!fluid,
+		polygonOffsetFactor: fluid ? 1 : 0,
+		polygonOffsetUnits: fluid ? 1 : 0,
 	});
 	material.userData.surfaceTransparent = true;
 	material.userData.surfaceCacheOwned = true;
 	const maps: THREE.Texture[] = info.map((layer) => layer.map);
+	const fluidUniforms = fluid?.material.uniforms;
 	const uniforms = {
-		uLayerClip: info[0].clip,
+		uLayerClip: info[0]?.clip ?? fluid!.clip,
 		uSurfaceMaps: { value: maps },
 		uSurfaceTransforms: { value: maps.map(() => new THREE.Matrix3()) },
 		uSurfaceFlags: {
 			value: info.map((layer) => (layer.connected ? 1 : 0) + (layer.split ? 2 : 0)),
 		},
 		uSurfaceOpacity: { value: layers.map((layer) => layer.opacity) },
+		...(fluidUniforms && {
+			uFluidTex: fluidUniforms.uTex,
+			uFluidFlowTex: fluidUniforms.uFlowTex,
+			uFluidOverlayTex: fluidUniforms.uOverlayTex,
+			uFluidStillFrame: fluidUniforms.uStillFrame,
+			uFluidFlowFrame: fluidUniforms.uFlowFrame,
+			uFluidOverlayFrame: fluidUniforms.uOverlayFrame,
+			uFluidHasTex: fluidUniforms.uHasTex,
+			uFluidTint: fluidUniforms.uTint,
+			uFluidAlpha: { value: fluid!.material.userData.fluidAlpha as number },
+		}),
 	};
 	Object.assign(material, { uniforms });
 	// Animated sprites advance through their texture transforms.
@@ -374,8 +403,38 @@ export function sortedSurfaceMaterial(layers: THREE.Material[]): THREE.MeshBasic
 			if (map.matrixAutoUpdate) map.updateMatrix();
 			uniforms.uSurfaceTransforms.value[i].copy(map.matrix);
 		});
+		fluid?.material.userData.updateFrames();
 	};
 	const n = layers.length;
+	const surfaceHead = n
+		? `uniform sampler2D uSurfaceMaps[${n}];
+uniform mat3 uSurfaceTransforms[${n}];
+uniform float uSurfaceFlags[${n}];
+uniform float uSurfaceOpacity[${n}];`
+		: "";
+	const fluidHead = fluid
+		? `precision highp sampler2DArray;
+uniform sampler2DArray uFluidTex;
+uniform sampler2DArray uFluidFlowTex;
+uniform sampler2DArray uFluidOverlayTex;
+uniform vec3 uFluidStillFrame;
+uniform vec3 uFluidFlowFrame;
+uniform vec3 uFluidOverlayFrame;
+uniform float uFluidHasTex;
+uniform vec3 uFluidTint;
+uniform float uFluidAlpha;
+vec4 sampleFluidFrame(sampler2DArray tex, vec3 frame, vec2 uv, vec2 dx, vec2 dy) {
+  vec4 color = textureGrad(tex, vec3(uv, frame.x), dx, dy);
+  if (frame.z > 0.0) color.rgb = mix(color.rgb, textureGrad(tex, vec3(uv, frame.y), dx, dy).rgb, frame.z);
+  return color;
+}
+vec4 sampleFluid(int texture, vec2 uv, vec2 dx, vec2 dy) {
+  if (uFluidHasTex < 0.5) return vec4(uFluidTint * 0.6, 0.706);
+  if (texture == 2) return sampleFluidFrame(uFluidOverlayTex, uFluidOverlayFrame, uv, dx, dy);
+  if (texture == 1) return sampleFluidFrame(uFluidFlowTex, uFluidFlowFrame, uv, dx, dy);
+  return sampleFluidFrame(uFluidTex, uFluidStillFrame, uv, dx, dy);
+}`
+		: "";
 	material.onBeforeCompile = (shader) => {
 		Object.assign(shader.uniforms, uniforms);
 		shader.vertexShader = shader.vertexShader
@@ -399,10 +458,8 @@ vSurfaceLayer = int(aSurfaceLayer + 0.5); vSurfaceUv = uv;`
 			.replace(
 				"#include <common>",
 				`#include <common>${SURFACE_FRAGMENT_HEAD}
-uniform sampler2D uSurfaceMaps[${n}];
-uniform mat3 uSurfaceTransforms[${n}];
-uniform float uSurfaceFlags[${n}];
-uniform float uSurfaceOpacity[${n}];
+${surfaceHead}
+${fluidHead}
 flat varying int vSurfaceLayer;
 varying vec2 vSurfaceUv;
 // Sampler arrays need constant indices; gradients come from uniform control flow.
@@ -414,31 +471,131 @@ ${taps}
 			.replace("#include <clipping_planes_fragment>", LAYER_CLIP)
 			.replace(
 				"#include <map_fragment>",
-				`mat3 surfaceTransform = uSurfaceTransforms[vSurfaceLayer];
-vec2 surfaceDx = mat2(surfaceTransform) * dFdx(vSurfaceUv);
-vec2 surfaceDy = mat2(surfaceTransform) * dFdy(vSurfaceUv);
+				`vec2 rawDx = dFdx(vSurfaceUv), rawDy = dFdy(vSurfaceUv);
+vec4 surfaceTexel;
+${
+	fluid
+		? `if (vSurfaceLayer >= ${FLUID_LAYER}) {
+  surfaceTexel = sampleFluid(vSurfaceLayer - ${FLUID_LAYER}, vSurfaceUv, rawDx, rawDy);
+  surfaceTexel.a *= uFluidAlpha;
+} else {`
+		: "{"
+}
+${
+	n
+		? `mat3 surfaceTransform = uSurfaceTransforms[vSurfaceLayer];
 float surfaceFlags = uSurfaceFlags[vSurfaceLayer];
 vec2 surfaceUv = mod(surfaceFlags, 2.0) > 0.5 ? connectGlass(vSurfaceUv) : vSurfaceUv;
-vec4 surfaceTexel = sampleSurface(vSurfaceLayer, (surfaceTransform * vec3(surfaceUv, 1.0)).xy, surfaceDx, surfaceDy);
+surfaceTexel = sampleSurface(vSurfaceLayer, (surfaceTransform * vec3(surfaceUv, 1.0)).xy, mat2(surfaceTransform) * rawDx, mat2(surfaceTransform) * rawDy);
 // Opaque texels of mixed-alpha glass belong to its depth-writing highlight pass.
-if (opacity <= 0.0 || (surfaceFlags > 1.5 && surfaceTexel.a >= 0.999)) discard;
-surfaceTexel.a *= uSurfaceOpacity[vSurfaceLayer];
+if (surfaceFlags > 1.5 && surfaceTexel.a >= 0.999) discard;
+surfaceTexel.a *= uSurfaceOpacity[vSurfaceLayer];`
+		: ""
+}
+}
+if (opacity <= 0.0) discard;
 diffuseColor *= surfaceTexel;
 diffuseColor.rgb *= vShade;`
 			);
+		if (fluid)
+			// The fluid pass writes its texels unconverted; keep it identical here.
+			shader.fragmentShader = shader.fragmentShader
+				.replace(
+					"#include <tonemapping_fragment>",
+					`if (vSurfaceLayer < ${FLUID_LAYER}) {
+#include <tonemapping_fragment>
+}`
+				)
+				.replace(
+					"#include <colorspace_fragment>",
+					`if (vSurfaceLayer < ${FLUID_LAYER}) {
+#include <colorspace_fragment>
+}`
+				);
 	};
-	material.customProgramCacheKey = () => `sorted-surfaces-${n}`;
+	material.customProgramCacheKey = () => `sorted-surfaces-${n}${fluid ? "-fluid" : ""}`;
 	sortedMaterials.set(key, material);
 	const release = () => {
 		sortedMaterials.delete(key);
 		material.dispose();
 	};
-	for (const layer of layers) layer.addEventListener("dispose", release);
+	for (const layer of sources) layer.addEventListener("dispose", release);
 	material.addEventListener("dispose", () => {
 		sortedMaterials.delete(key);
-		for (const layer of layers) layer.removeEventListener("dispose", release);
+		for (const layer of sources) layer.removeEventListener("dispose", release);
 	});
 	return material;
+}
+
+/** Water faces join the section's sorted surfaces, keyed like glass by their cell. */
+export function fluidSurfaceBatches(meshes: THREE.Mesh[]): Map<string, Batch> {
+	const batches = new Map<string, Batch>();
+	const shade = [0, 0.5, 0.2, 0.2, 0.4, 0.4];
+	for (const mesh of meshes) {
+		const geometry = mesh.geometry;
+		const pos = geometry.getAttribute("position").array;
+		const uv = geometry.getAttribute("uv").array;
+		const face = geometry.getAttribute("aFace").array;
+		const texture = geometry.getAttribute("aTexture").array;
+		const index = geometry.index!.array;
+		const { x: ox, y: oy, z: oz } = mesh.position;
+		for (let q = 0; q < index.length; q += 6) {
+			const a = index[q],
+				b = index[q + 1],
+				c = index[q + 2],
+				d = index[q + 5];
+			const corners = [a, b, c, d];
+			let cx = 0,
+				cy = 0,
+				cz = 0;
+			for (const v of corners) {
+				cx += pos[v * 3] / 4;
+				cy += pos[v * 3 + 1] / 4;
+				cz += pos[v * 3 + 2] / 4;
+			}
+			// Faces are inset into their own cell, so the center rounds to it.
+			const x = Math.round(cx + ox),
+				y = Math.round(cy + oy),
+				z = Math.round(cz + oz);
+			const section = `${x >> 4},${y >> 4},${z >> 4}`;
+			let batch = batches.get(section);
+			if (!batch) {
+				batch = {
+					material: mesh.material as THREE.Material,
+					section,
+					positions: [],
+					uvs: [],
+					edges: [],
+					corners: [],
+					cellY: [],
+					darken: [],
+					indices: [],
+					centers: [],
+					layers: [],
+				};
+				batches.set(section, batch);
+			}
+			const kind = texture[a];
+			// The fluid pass is double-sided; overlay faces have no reverse in vanilla.
+			for (const reverse of kind === 2 ? [false] : [false, true]) {
+				const base = batch.cellY.length;
+				for (const v of corners) {
+					batch.positions.push(pos[v * 3] + ox, pos[v * 3 + 1] + oy, pos[v * 3 + 2] + oz);
+					batch.uvs.push(uv[v * 2], uv[v * 2 + 1]);
+					batch.edges.push(0, 0, 0, 0);
+					batch.corners.push(0, 0, 0, 0);
+					batch.cellY.push(y);
+					batch.darken.push(shade[face[v]]);
+					batch.layers!.push(FLUID_LAYER + kind);
+				}
+				batch.indices.push(
+					...(reverse ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3]).map((i) => base + i)
+				);
+				batch.centers.push(cx + ox, cy + oy, cz + oz);
+			}
+		}
+	}
+	return batches;
 }
 
 /** Vanilla directional face shading for blended full blocks (glass stays unshaded). */
@@ -461,6 +618,8 @@ interface Batch {
 	darken: number[];
 	indices: number[];
 	centers: number[];
+	/** Per-vertex layer ids, for faces outside the material's sampler list. */
+	layers?: number[];
 }
 
 function batchGeometry(batches: Batch[]): THREE.BufferGeometry {
@@ -508,11 +667,11 @@ function batchGeometry(batches: Batch[]): THREE.BufferGeometry {
 			1
 		)
 	);
-	if (batches.length > 1)
+	if (batches.length > 1 || batches[0].layers)
 		geometry.setAttribute(
 			"aSurfaceLayer",
 			new THREE.Float32BufferAttribute(
-				batches.flatMap((b, layer) => Array(b.cellY.length).fill(layer)),
+				batches.flatMap((b, layer) => b.layers ?? Array(b.cellY.length).fill(layer)),
 				1
 			)
 		);
@@ -532,7 +691,8 @@ export function buildGlassMeshes(
 	getBlock: GetBlock,
 	cells: Iterable<SurfaceCell>,
 	templates: ReadonlyMap<string, SurfaceFace[]>,
-	materials: ReadonlyMap<string, THREE.Material>
+	materials: ReadonlyMap<string, THREE.Material>,
+	fluid?: SurfaceFluid
 ): THREE.Mesh[] {
 	const batches = new Map<string, Batch>();
 	const names = new Map([...templates.keys()].map((state) => [state, baseName(state)]));
@@ -618,12 +778,23 @@ export function buildGlassMeshes(
 			meshes.push(build([b], b.material, "connected-glass-and-portals"));
 		}
 	}
-	for (const section of blended.values())
-		for (let i = 0; i < section.length; i += MAX_SURFACE_LAYERS) {
-			const group = section.slice(i, i + MAX_SURFACE_LAYERS);
-			meshes.push(
-				build(group, sortedSurfaceMaterial(group.map((b) => b.material)), "translucent-surfaces")
-			);
-		}
+	if (fluid && !blended.has(fluid.batch.section)) blended.set(fluid.batch.section, []);
+	for (const [key, section] of blended) {
+		// Water sorts with the first group, which yields its texture units.
+		const water = fluid?.batch.section === key ? fluid : undefined;
+		let i = 0;
+		do {
+			const size = MAX_SURFACE_LAYERS - (i === 0 && water ? FLUID_UNITS : 0);
+			const group = section.slice(i, i + size);
+			const layers = group.map((b) => b.material);
+			const mesh =
+				i === 0 && water
+					? build([...group, water.batch], sortedSurfaceMaterial(layers, water), "translucent-surfaces")
+					: build(group, sortedSurfaceMaterial(layers), "translucent-surfaces");
+			if (i === 0 && water) mesh.userData.animatedSurface = water.material.userData.animated();
+			meshes.push(mesh);
+			i += size;
+		} while (i < section.length);
+	}
 	return meshes;
 }

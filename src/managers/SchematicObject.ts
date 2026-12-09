@@ -26,6 +26,7 @@ import {
 	surfaceFaces,
 	makeGlassMaterial,
 	buildGlassMeshes,
+	fluidSurfaceBatches,
 	type SurfaceFace,
 } from "../meshing/ConnectedGlass";
 import {
@@ -83,6 +84,11 @@ export class SchematicObject extends EventEmitter {
 	private surfaceMaterials = new Map<string, THREE.Material>();
 	private endPortalMaterial?: THREE.ShaderMaterial;
 	private surfaceClip = { value: new THREE.Vector2(0, 1e9) };
+	/** Water faces depth-sorted inside each section's blended surface mesh. */
+	private surfaceWater: {
+		material: THREE.ShaderMaterial;
+		sections: ReturnType<typeof fluidSurfaceBatches>;
+	} | null = null;
 	private animatedSurfaces: THREE.Mesh[] = [];
 	private surfaceViewBox = new THREE.Box3();
 	private editQueue: Promise<void> = Promise.resolve();
@@ -2146,14 +2152,20 @@ export class SchematicObject extends EventEmitter {
 		let deadline = performance.now() + 8;
 		for (const key of keys) {
 			const cells = this.surfaceIndex.sections.get(key);
-			if (!cells) continue;
+			const water = this.surfaceWater?.sections.get(key);
+			if (!cells && !water) continue;
 			const built = buildGlassMeshes(
 				this.surfaceIndex.getBlock,
-				cells.values(),
+				cells?.values() ?? [],
 				this.surfaceTemplates,
-				this.surfaceMaterials
+				this.surfaceMaterials,
+				water && {
+					material: this.surfaceWater!.material,
+					clip: this.surfaceClip,
+					batch: water,
+				}
 			);
-			if (this.endPortalMaterial) {
+			if (this.endPortalMaterial && cells) {
 				const end = buildEndPortalMesh(
 					cells.values(),
 					this.endPortalMaterial,
@@ -2182,7 +2194,9 @@ export class SchematicObject extends EventEmitter {
 		for (const section of this.surfaceIndex.sections.values())
 			for (const cell of section.values()) used.add(cell.state);
 		await this.prepareSurfaceStates(used);
-		return this.buildSurfaceSections(this.surfaceIndex.sections.keys());
+		return this.buildSurfaceSections(
+			new Set([...this.surfaceIndex.sections.keys(), ...(this.surfaceWater?.sections.keys() ?? [])])
+		);
 	}
 
 	private async refreshSurfaceCells(positions: THREE.Vector3[]): Promise<void> {
@@ -2220,7 +2234,7 @@ export class SchematicObject extends EventEmitter {
 
 	private async touchesFluid(positions: readonly THREE.Vector3[]): Promise<boolean> {
 		const { hasFluid } = await import("../meshing/WaterMesher");
-		if (!this.meshes.some((mesh) => mesh.userData.fluidMesh)) return false;
+		if (!this.surfaceWater && !this.meshes.some((mesh) => mesh.userData.fluidMesh)) return false;
 		const readState = this.createBlockStateReader();
 		for (const { x, y, z } of positions)
 			for (let dy = -1; dy <= 1; dy++)
@@ -2239,7 +2253,22 @@ export class SchematicObject extends EventEmitter {
 	}
 
 	private async refreshFluidSurface(): Promise<void> {
+		const previous = this.surfaceWater;
 		const replacements = await this.buildFluidSurface(this);
+		const sections = new Set([
+			...(previous?.sections.keys() ?? []),
+			...(this.surfaceWater?.sections.keys() ?? []),
+		]);
+		if (sections.size) {
+			replacements.push(...(await this.buildSurfaceSections(sections)));
+			this.meshes = this.meshes.filter((mesh) => {
+				if (!mesh.userData.surfaceMesh || !sections.has(mesh.userData.surfaceSection)) return true;
+				this.group.remove(mesh);
+				mesh.geometry.dispose();
+				return false;
+			});
+		}
+		previous?.material.dispose();
 		const materials = new Set<THREE.Material>();
 		this.meshes = this.meshes.filter((mesh) => {
 			if (!mesh.userData.fluidMesh) return true;
@@ -2272,6 +2301,16 @@ export class SchematicObject extends EventEmitter {
 				() => this.schematicRenderer.cubane.getAssetLoader().getFluidTextures(),
 				occupied
 			);
+			const water = fluid.meshes.filter((mesh) => mesh.name === "fluid:water");
+			this.surfaceWater = null;
+			if (water.length && fluidPaletteStates(blocks.palette).some(isSurfaceBlock)) {
+				this.surfaceWater = {
+					material: water[0].material as THREE.ShaderMaterial,
+					sections: fluidSurfaceBatches(water),
+				};
+				for (const mesh of water) mesh.geometry.dispose();
+				fluid.meshes = fluid.meshes.filter((mesh) => !water.includes(mesh));
+			}
 			if (fluid.bubbleCells.length) {
 				const { buildBubbleMesh } = await import("../meshing/BubbleColumns");
 				const texture = await this.schematicRenderer.cubane
@@ -2838,6 +2877,8 @@ export class SchematicObject extends EventEmitter {
 		geometry.forEach((g) => g.dispose());
 		materials.forEach((m) => m.dispose());
 		this.disposeSurfaceResources();
+		this.surfaceWater?.material.dispose();
+		this.surfaceWater = null;
 		this.materialCopies = new WeakMap();
 		this.ownedMaterialCopies = new Set();
 		this.materialStates = new WeakMap();

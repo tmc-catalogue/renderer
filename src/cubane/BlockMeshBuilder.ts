@@ -11,6 +11,15 @@ interface GeometryGroup {
 	isLava?: boolean;
 }
 
+const OPPOSITE_FACE: Record<string, keyof NonNullable<BlockModelElement["faces"]>> = {
+	up: "down",
+	down: "up",
+	north: "south",
+	south: "north",
+	east: "west",
+	west: "east",
+};
+
 // Canonical world UV axes for each Minecraft face. Cache the 6 × 16 possible
 // blockstate rotation results instead of allocating vectors for every face.
 const FACE_UV_AXES: Record<
@@ -468,12 +477,13 @@ export class BlockMeshBuilder {
 				elementSize,
 				isLiquid,
 				isWater,
-				isLava
+				isLava,
+				!!element.faces[OPPOSITE_FACE[direction]]
 			);
 
 			const materialKey = this.getMaterialKey(texturePath, direction, faceData, blockData, biome);
 
-			if (!materialGroups.has(materialKey)) {
+	if (!materialGroups.has(materialKey)) {
 				materialGroups.set(materialKey, {
 					faces: [],
 					material,
@@ -691,7 +701,8 @@ export class BlockMeshBuilder {
 		model: BlockModel,
 		transform: { x?: number; y?: number; uvlock?: boolean },
 		blockData?: Block,
-		biome?: string
+		biome?: string,
+		backed = false
 	): Promise<{
 		geometry: THREE.BufferGeometry;
 		material: THREE.Material;
@@ -766,7 +777,8 @@ export class BlockMeshBuilder {
 			elementSize,
 			isLiquid,
 			isWater,
-			isLava
+			isLava,
+			backed
 		);
 
 		const materialKey = this.getMaterialKey(texturePath, direction, faceData, blockData, biome);
@@ -1017,7 +1029,8 @@ export class BlockMeshBuilder {
 				model,
 				transform,
 				blockData,
-				biome
+				biome,
+				!!element.faces[OPPOSITE_FACE[direction]]
 			);
 
 			// Apply element transforms (reuse existing logic)
@@ -1174,7 +1187,8 @@ export class BlockMeshBuilder {
 		elementSize?: number[],
 		isLiquid?: boolean,
 		isWater?: boolean,
-		isLava?: boolean
+		isLava?: boolean,
+		backed = false
 	): Promise<THREE.Material> {
 		try {
 			let tint: THREE.Color | undefined = undefined;
@@ -1233,8 +1247,11 @@ export class BlockMeshBuilder {
 			const isRedstoneTorchElement =
 				texturePath.includes("redstone_torch") || texturePath.includes("lit");
 
-			// Set sidedness based on element type
+			// Set sidedness based on element type. A face whose element also defines
+			// the opposite face is one-sided, as in vanilla: drawn double-sided, a
+			// rail's darker underside or scaffolding's inner top z-fights the top.
 			if (
+				!backed &&
 				!isRedstoneTorchElement &&
 				(isThinElementHeuristic ||
 					knownThinTexture ||

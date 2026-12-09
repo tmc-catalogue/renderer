@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import {
 	buildGlassMeshes,
+	fluidSurfaceBatches,
 	glassConnections,
 	isSurfaceBlock,
 	makeGlassMaterial,
@@ -9,6 +10,7 @@ import {
 } from "./ConnectedGlass";
 import { buildEndPortalMesh, makeEndPortalMaterial } from "./EndPortal";
 import { GpuMeshBuilder } from "./GpuMeshBuilder";
+import { createFluidMaterial } from "./WaterMesher";
 
 const colors = [
 	"white",
@@ -202,7 +204,7 @@ describe("connected glass surfaces", () => {
 			return shader.fragmentShader;
 		};
 		expect(compile(opaque)).toContain("if (glassSourceAlpha < 0.999) discard;");
-		expect(compile(blend)).toContain("surfaceFlags > 1.5 && surfaceTexel.a >= 0.999)) discard;");
+		expect(compile(blend)).toContain("if (surfaceFlags > 1.5 && surfaceTexel.a >= 0.999) discard;");
 		material.dispose();
 		texture.dispose();
 		isolated.forEach((mesh) => mesh.geometry.dispose());
@@ -251,6 +253,56 @@ describe("connected glass surfaces", () => {
 		expect(mesh.material).toMatchObject({ transparent: true, depthWrite: false });
 		materials.forEach((m) => m.dispose());
 		mesh.geometry.dispose();
+	});
+
+	it("sorts water faces into the mesh of the section that owns their cell", () => {
+		const fluid = createFluidMaterial("water");
+		// One top face (still) of cell (16, 0, 0) and one overlay side face of cell (15, 0, 0).
+		const geometry = new THREE.BufferGeometry();
+		geometry.setAttribute(
+			"position",
+			new THREE.Float32BufferAttribute(
+				[
+					15.5, 0.4, -0.5, 15.5, 0.4, 0.5, 16.5, 0.4, 0.5, 16.5, 0.4, -0.5, 15.499, -0.5, 0.5,
+					15.499, -0.5, -0.5, 15.499, 0.4, -0.5, 15.499, 0.4, 0.5,
+				],
+				3
+			)
+		);
+		geometry.setAttribute("uv", new THREE.Float32BufferAttribute(new Array(16).fill(0), 2));
+		geometry.setAttribute("aFace", new THREE.Uint8BufferAttribute([0, 0, 0, 0, 5, 5, 5, 5], 1));
+		geometry.setAttribute("aTexture", new THREE.Uint8BufferAttribute([0, 0, 0, 0, 2, 2, 2, 2], 1));
+		geometry.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+		const water = new THREE.Mesh(geometry, fluid);
+		const sections = fluidSurfaceBatches([water]);
+		expect([...sections.keys()].sort()).toEqual(["0,0,0", "1,0,0"]);
+		// Open faces gain a reversed copy for the view from below; overlays stay one-sided.
+		expect(sections.get("1,0,0")!.indices).toHaveLength(12);
+		expect(sections.get("0,0,0")!.indices).toHaveLength(6);
+
+		const glass = makeGlassMaterial(
+			new THREE.Texture(),
+			false,
+			undefined,
+			new THREE.MeshStandardMaterial({ transparent: true, alphaTest: 0.01, depthWrite: false })
+		);
+		const state = "minecraft:light_blue_stained_glass";
+		const templates = new Map([[state, faces("light_blue_stained_glass")]]);
+		const meshes = buildGlassMeshes(
+			() => undefined,
+			[{ x: 16, y: 0, z: 1, state }],
+			templates,
+			new Map([[templates.get(state)![0].texture, glass]]),
+			{ material: fluid, clip: { value: new THREE.Vector2() }, batch: sections.get("1,0,0")! }
+		);
+		expect(meshes.map((m) => m.name)).toEqual(["translucent-surfaces"]);
+		const layers = new Set(meshes[0].geometry.getAttribute("aSurfaceLayer").array);
+		expect(layers).toEqual(new Set([0, 32]));
+		expect(meshes[0].geometry.index!.count / 6).toBe(6 + 2);
+		expect(meshes[0].material).toMatchObject({ transparent: true, polygonOffset: true });
+		glass.dispose();
+		fluid.dispose();
+		geometry.dispose();
 	});
 });
 

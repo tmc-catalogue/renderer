@@ -1,0 +1,45 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Water ordering</title>
+<style>html,body{margin:0;height:100%;background:#0f1117;color:#e7edf8;font:14px system-ui}#report{position:absolute;top:0;left:0;margin:0;padding:8px;z-index:1}#mount{position:absolute;inset:0}</style></head>
+<body><pre id="report">Loading…</pre><div id="mount"></div>
+<script type="module">
+// Water inside a stained-glass tank, slime and a portal in front of it, and an
+// open stone pool. Water must composite in depth order with blended surfaces.
+// ?dry omits every blended block, keeping water on its standalone fluid pass.
+import { createSchematicViewer } from "../../src/viewer";
+import { SchematicWrapper, initializeNucleationWasm } from "../../src/nucleationExports";
+const params = new URLSearchParams(location.search);
+const report = document.getElementById("report");
+const viewer = createSchematicViewer(document.getElementById("mount"), {
+ mode: params.get("mode") || "gpu", vanillaPackUrl: "pack.zip", background: "#0f1117",
+});
+window.viewer = viewer;
+await viewer.init();
+await initializeNucleationWasm();
+const w = new SchematicWrapper();
+const dry = params.has("dry");
+const set = (x, y, z, state) => w.set_block(x, y, z, state);
+for (let x = 0; x < 6; x++) for (let z = 0; z < 6; z++) {
+ set(x, 0, z, "minecraft:stone");
+ for (let y = 1; y < 4; y++) {
+  const wall = x === 0 || x === 5 || z === 0 || z === 5;
+  set(x, y, z, wall ? (dry ? "minecraft:stone" : "minecraft:light_blue_stained_glass") : "minecraft:water");
+ }
+}
+for (let x = 10; x < 15; x++) for (let z = 0; z < 5; z++) {
+ set(x, 0, z, "minecraft:stone");
+ const rim = x === 10 || x === 14 || z === 0 || z === 4;
+ set(x, 1, z, rim ? "minecraft:stone" : "minecraft:water");
+}
+if (!dry) {
+ set(2, 2, 7, "minecraft:slime_block");
+ for (let x = 6; x < 10; x++) for (let y = 1; y < 5; y++) {
+  const edge = x === 6 || x === 9 || y === 1 || y === 4;
+  set(x, y, 7, edge ? "minecraft:obsidian" : "minecraft:nether_portal[axis=x]");
+ }
+}
+const url = URL.createObjectURL(new Blob([w.to_litematic()]));
+try { await viewer.load(url, "water-order.litematic"); } catch (e) { report.textContent = "FAIL " + e.stack; throw e; }
+report.textContent = `${dry ? "dry " : ""}READY`;
+window.ready = true;
+</script></body></html>
