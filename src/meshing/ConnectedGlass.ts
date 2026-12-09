@@ -571,6 +571,7 @@ export function fluidSurfaceBatches(meshes: THREE.Mesh[]): Map<string, Batch> {
 					darken: [],
 					indices: [],
 					centers: [],
+					cells: [],
 					layers: [],
 				};
 				batches.set(section, batch);
@@ -592,6 +593,7 @@ export function fluidSurfaceBatches(meshes: THREE.Mesh[]): Map<string, Batch> {
 					...(reverse ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3]).map((i) => base + i)
 				);
 				batch.centers.push(cx + ox, cy + oy, cz + oz);
+				batch.cells.push(x, y, z);
 			}
 		}
 	}
@@ -618,6 +620,8 @@ interface Batch {
 	darken: number[];
 	indices: number[];
 	centers: number[];
+	/** Each face's block, for exact back-to-front order between blocks. */
+	cells: number[];
 	/** Per-vertex layer ids, for faces outside the material's sampler list. */
 	layers?: number[];
 }
@@ -734,6 +738,7 @@ export function buildGlassMeshes(
 					darken: [],
 					indices: [],
 					centers: [],
+					cells: [],
 				};
 				batches.set(key, batch);
 			}
@@ -754,13 +759,19 @@ export function buildGlassMeshes(
 				(face.box.min.y + face.box.max.y) / 2 + y,
 				(face.box.min.z + face.box.max.z) / 2 + z
 			);
+			batch.cells.push(x, y, z);
 		}
 	}
 	const build = (batches: Batch[], material: THREE.Material, name: string) => {
 		const mesh = new THREE.Mesh(batchGeometry(batches), material);
 		mesh.name = name;
 		mesh.userData.surfaceMesh = true;
-		installSurfaceSorting(mesh, new Float32Array(batches.flatMap((b) => b.centers)), true);
+		installSurfaceSorting(
+			mesh,
+			new Float32Array(batches.flatMap((b) => b.centers)),
+			true,
+			new Int32Array(batches.flatMap((b) => b.cells))
+		);
 		return mesh;
 	};
 	const meshes: THREE.Mesh[] = [];
@@ -789,7 +800,11 @@ export function buildGlassMeshes(
 			const layers = group.map((b) => b.material);
 			const mesh =
 				i === 0 && water
-					? build([...group, water.batch], sortedSurfaceMaterial(layers, water), "translucent-surfaces")
+					? build(
+							[...group, water.batch],
+							sortedSurfaceMaterial(layers, water),
+							"translucent-surfaces"
+						)
 					: build(group, sortedSurfaceMaterial(layers), "translucent-surfaces");
 			if (i === 0 && water) mesh.userData.animatedSurface = water.material.userData.animated();
 			meshes.push(mesh);

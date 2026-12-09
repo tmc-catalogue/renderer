@@ -1,10 +1,18 @@
 import * as THREE from "three";
 
-/** Stable linear-time depth sorting. Unchanged order never dirties the GPU buffer. */
+/**
+ * Stable linear-time depth sorting. Unchanged order never dirties the GPU buffer.
+ *
+ * With `cells` (each face's block), faces sort by their cell's per-axis block
+ * distance from the eye first: a block can only hide one lying beyond it on every
+ * axis, so this is exact where face-center depth is not (a glass top over a water
+ * side face could measure farther and let the water paint over it).
+ */
 export function installSurfaceSorting(
 	mesh: THREE.Mesh,
 	centers: Float32Array,
-	onlyWhenTransparent = false
+	onlyWhenTransparent = false,
+	cells?: Int32Array
 ): void {
 	const index = mesh.geometry.index!;
 	const base = index.array.slice();
@@ -16,10 +24,13 @@ export function installSurfaceSorting(
 	const keys = new Uint32Array(count);
 	const buckets = new Uint32Array(256);
 	const view = new THREE.Matrix4();
+	const eye = new THREE.Vector3();
+	const inverse = new THREE.Matrix4();
 	const previous = mesh.onBeforeRender;
 	let lastX = NaN,
 		lastY = NaN,
-		lastZ = NaN;
+		lastZ = NaN,
+		lastCell = "";
 	index.setUsage(THREE.DynamicDrawUsage);
 	mesh.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
 		previous.call(mesh, renderer, scene, camera, geometry, material, group);
@@ -29,12 +40,29 @@ export function installSurfaceSorting(
 			x = e[2],
 			y = e[6],
 			z = e[10];
-		if (x === lastX && y === lastY && z === lastZ) return;
+		let cell = "";
+		if (cells) {
+			eye
+				.setFromMatrixPosition(camera.matrixWorld)
+				.applyMatrix4(inverse.copy(mesh.matrixWorld).invert())
+				.round();
+			cell = `${eye.x},${eye.y},${eye.z}`;
+		}
+		if (x === lastX && y === lastY && z === lastZ && cell === lastCell) return;
 		lastX = x;
 		lastY = y;
 		lastZ = z;
+		lastCell = cell;
 		for (let i = 0; i < count; i++)
 			depths[i] = centers[i * 3] * x + centers[i * 3 + 1] * y + centers[i * 3 + 2] * z;
+		// Depth spans under 64 blocks within a section, so cell distance dominates.
+		if (cells)
+			for (let i = 0; i < count; i++)
+				depths[i] -=
+					64 *
+					(Math.abs(cells[i * 3] - eye.x) +
+						Math.abs(cells[i * 3 + 1] - eye.y) +
+						Math.abs(cells[i * 3 + 2] - eye.z));
 		let sorted = true;
 		for (let i = 1; i < count; i++)
 			if (depths[order[i - 1]] > depths[order[i]]) {
