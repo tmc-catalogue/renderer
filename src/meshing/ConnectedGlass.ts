@@ -577,8 +577,8 @@ export function fluidSurfaceBatches(meshes: THREE.Mesh[]): Map<string, Batch> {
 				batches.set(section, batch);
 			}
 			const kind = texture[a];
-			// The fluid pass is double-sided; overlay faces have no reverse in vanilla.
-			for (const reverse of kind === 2 ? [false] : [false, true]) {
+			// Like the fluid pass, only top faces get a reverse.
+			for (const reverse of face[a] === 0 ? [false, true] : [false]) {
 				const base = batch.cellY.length;
 				for (const v of corners) {
 					batch.positions.push(pos[v * 3] + ox, pos[v * 3 + 1] + oy, pos[v * 3 + 2] + oz);

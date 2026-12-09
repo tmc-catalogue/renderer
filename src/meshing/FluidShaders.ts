@@ -49,8 +49,8 @@ void main() {
     else if (vTexture == 1) color = sampleFrame(uFlowTex, uFlowFrame, dx, dy);
     else color = sampleFrame(uTex, uStillFrame, dx, dy);
   }
-  // Overlay faces against transparent blocks have no reverse face in vanilla.
-  if (vTexture == 2 && !gl_FrontFacing) discard;
+  // Vanilla only reverses the top face; back faces elsewhere z-fight the neighbors they touch.
+  if (vFace != 0 && !gl_FrontFacing) discard;
   float shade = vFace == 0 ? 1.0 : (vFace == 1 ? 0.5 : (vFace <= 3 ? 0.8 : 0.6));
   fragColor = vec4(color.rgb * shade, (uOpaque ? 1.0 : color.a) * uAlpha);
 }

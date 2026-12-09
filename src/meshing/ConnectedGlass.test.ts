@@ -257,7 +257,7 @@ describe("connected glass surfaces", () => {
 
 	it("sorts water faces into the mesh of the section that owns their cell", () => {
 		const fluid = createFluidMaterial("water");
-		// One top face (still) of cell (16, 0, 0) and one overlay side face of cell (15, 0, 0).
+		// One top face (still) of cell (16, 0, 0) and one flowing side face of cell (15, 0, 0).
 		const geometry = new THREE.BufferGeometry();
 		geometry.setAttribute(
 			"position",
@@ -271,12 +271,13 @@ describe("connected glass surfaces", () => {
 		);
 		geometry.setAttribute("uv", new THREE.Float32BufferAttribute(new Array(16).fill(0), 2));
 		geometry.setAttribute("aFace", new THREE.Uint8BufferAttribute([0, 0, 0, 0, 5, 5, 5, 5], 1));
-		geometry.setAttribute("aTexture", new THREE.Uint8BufferAttribute([0, 0, 0, 0, 2, 2, 2, 2], 1));
+		geometry.setAttribute("aTexture", new THREE.Uint8BufferAttribute([0, 0, 0, 0, 1, 1, 1, 1], 1));
 		geometry.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
 		const water = new THREE.Mesh(geometry, fluid);
 		const sections = fluidSurfaceBatches([water]);
 		expect([...sections.keys()].sort()).toEqual(["0,0,0", "1,0,0"]);
-		// Open faces gain a reversed copy for the view from below; overlays stay one-sided.
+		// Only the top gains a reversed copy (seen from underwater); a reversed side or bottom
+		// would z-fight the block it touches.
 		expect(sections.get("1,0,0")!.indices).toHaveLength(12);
 		expect(sections.get("0,0,0")!.indices).toHaveLength(6);
 
