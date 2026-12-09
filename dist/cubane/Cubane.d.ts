@@ -247,6 +247,8 @@ export declare class Cubane {
     /**
      * Check if an entity mesh is cached
      */
+    /** The shulker GLB bakes in the undyed texture; dyed boxes use the pack's per-color one. */
+    private recolorShulker;
     isEntityMeshCached(entityType: string): boolean;
     registerBlockEntity(blockId: string, entityType: string): void;
     registerHybridBlock(blockId: string, dynamicParts: HybridBlockDynamicPart[]): void;

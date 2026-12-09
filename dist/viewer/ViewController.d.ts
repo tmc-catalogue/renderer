@@ -28,6 +28,7 @@ export declare class ViewController {
     private looking;
     private lookDirty;
     private lockLook;
+    private touchpadUntil;
     flySpeed: number;
     lookSensitivity: number;
     constructor(host: ViewControllerHost);
@@ -37,6 +38,8 @@ export declare class ViewController {
     onModeChange(listener: (mode: ViewMode) => void): () => void;
     frame(): void;
     setViewMode(mode: ViewMode): void;
+    /** Glide the orbit camera to look at its target from `direction` (world space). */
+    lookFrom(direction: THREE.Vector3): void;
     /** In explore, a click captures the mouse like the game does; Esc releases it. */
     /** Capture the mouse now (must run inside a click or key handler). */
     lockPointer(): void;
@@ -63,6 +66,9 @@ export declare class ViewController {
     private onKeyUp;
     private onBlur;
     private finishTween;
+    private onWheel;
+    private touchpadOrbit;
+    private touchpadPan;
     private onPointerDown;
     private onPointerMove;
     private onLockedMove;

@@ -12,6 +12,8 @@ export interface ViewerStatus {
 export interface SchematicViewerOptions {
     /** Build mode. "auto" (default): gpu-pull on WebGPU, batched CPU otherwise. */
     mode?: ViewerMode;
+    /** Orientation cube in the top-left corner while orbiting (default true). */
+    navCube?: boolean;
     /** Camera controls flavor (default "shulkr" — smooth orbit + WASD). */
     controls?: ViewerControls;
     /** Optional URL of a vanilla resource pack zip; without it blocks use placeholder textures. */
@@ -68,9 +70,11 @@ export declare class SchematicViewer {
     private loadChain;
     private grid;
     private view;
+    private navCube;
     private materialCache;
     private materialCacheRevision?;
     private highlight;
+    private blockShapes?;
     private source;
     private observedSource;
     private refreshLayerListener?;
@@ -98,11 +102,15 @@ export declare class SchematicViewer {
      * mid-flight when the user drag-drops — unserialized, the slower default finished
      * last and silently replaced the dropped file. */
     load(url: string, name?: string): Promise<void>;
+    /** Remove the displayed schematic, leaving an empty scene ready for the next load. */
+    unload(): Promise<void>;
     private download;
     private doLoad;
     /** Switch build mode (rebuilds the current schematic). */
     setMode(mode: ViewerMode): Promise<void>;
     private setupNavigation;
+    private get shapes();
+    private syncNavCube;
     private get schematic();
     private get displayedSchematic();
     private visibleY;
