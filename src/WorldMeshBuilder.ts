@@ -28,6 +28,7 @@ import {
 	fluidPaletteStates,
 	forEachIndexedBlock,
 } from "./meshing/SchematicBlocks";
+import { atlasSigns } from "./meshing/SignAtlas";
 
 export const INVISIBLE_BLOCKS = new Set([
 	"minecraft:air",
@@ -1465,7 +1466,7 @@ export class WorldMeshBuilder {
 			}
 		}
 
-		return out;
+		return atlasSigns(out);
 	}
 
 	public async getChunkMesh(
