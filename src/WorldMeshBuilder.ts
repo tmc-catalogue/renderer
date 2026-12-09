@@ -23,7 +23,11 @@ import { GPUCapabilityManager } from "./gpu/GPUCapabilityManager";
 import { ComputeMeshBuilder } from "./gpu/ComputeMeshBuilder";
 import { getSharedMemoryPool, SharedMemoryPool } from "./workers/SharedMemoryManager";
 import { isSurfaceBlock } from "./meshing/ConnectedGlass";
-import { SchematicBlocks } from "./meshing/SchematicBlocks";
+import {
+	SchematicBlocks,
+	fluidPaletteStates,
+	forEachIndexedBlock,
+} from "./meshing/SchematicBlocks";
 
 export const INVISIBLE_BLOCKS = new Set([
 	"minecraft:air",
@@ -1401,16 +1405,30 @@ export class WorldMeshBuilder {
 	 */
 	public async buildSignMeshes(schematicObject: SchematicObject): Promise<THREE.Object3D[]> {
 		const schematic = schematicObject.schematicWrapper;
-		const entities = schematic.get_all_block_entities() ?? [];
 		const signId = (id: string) => typeof id === "string" && id.toLowerCase().endsWith("sign");
-		const signs = new Map<string, [number, number, number]>();
-		for (const { id, position } of entities)
-			if (signId(id) && position?.length === 3) signs.set(position.join(","), position);
-		if (!signs.size) return [];
-
 		const blocks = new SchematicBlocks(schematic);
-		const out: THREE.Object3D[] = [];
+		// Locate signs through the block grid: converting every block entity
+		// (hopper and chest inventories included) took half a second on large builds.
+		const isSign = fluidPaletteStates(blocks.palette).map((state) =>
+			/(?:^|[:_])sign$/.test(state.split("[", 1)[0])
+		);
+		if (!isSign.some(Boolean)) return [];
 		const bounds = schematicObject.getMeshRenderingBounds();
+		const signs = new Map<string, [number, number, number]>();
+		const iterator = blocks.create_lazy_chunk_iterator(32, 32, 32, "bottom_up", 0, 0, 0, bounds);
+		try {
+			while (iterator.has_next()) {
+				const indexed = iterator.next()?.blocks;
+				if (!indexed?.length) continue;
+				forEachIndexedBlock(indexed, (x, y, z, index) => {
+					if (isSign[index]) signs.set(`${x},${y},${z}`, [x, y, z]);
+				});
+			}
+		} finally {
+			iterator.free();
+		}
+
+		const out: THREE.Object3D[] = [];
 
 		for (const [key, pos] of signs) {
 			if (schematicObject.hiddenCells?.has(key)) continue;
