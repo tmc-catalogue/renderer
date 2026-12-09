@@ -539,6 +539,26 @@ export class SchematicViewer {
 		return this.view?.onModeChange(listener) ?? (() => {});
 	}
 
+	/** Camera position and look target in the schematic's block coordinates, to reproduce a view. */
+	getCameraPose(): { position: number[]; target: number[] } | null {
+		const r = this.renderer as any;
+		const schematic = this.schematic;
+		const camera: THREE.Camera | undefined = r?.cameraManager?.activeCamera?.camera;
+		if (!schematic || !camera) return null;
+		const controls = r.cameraManager.controls?.get?.(r.cameraManager.activeControlKey);
+		const target: THREE.Vector3 = controls?.target
+			? controls.target.clone()
+			: camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(10).add(camera.position);
+		schematic.group.updateWorldMatrix(true, false);
+		const toLocal = schematic.group.matrixWorld.clone().invert();
+		const local = (v: THREE.Vector3) =>
+			v
+				.applyMatrix4(toLocal)
+				.toArray()
+				.map((n) => Math.round(n * 100) / 100);
+		return { position: local(camera.position.clone()), target: local(target) };
+	}
+
 	resetView(): void {
 		this.view?.frame();
 	}
