@@ -1996,6 +1996,13 @@ export class SchematicObject extends EventEmitter {
 			mesh.position.set(...origin);
 			mesh.updateMatrix();
 		}
+		// A first build shows the terrain while fluids, entities and surfaces follow.
+		if (!this.hasBuiltMeshes) {
+			this.applyPropertiesToObjects(meshes);
+			this.group.add(...meshes);
+			this.schematicRenderer.eventEmitter?.emit("meshesPreview", { schematicId: this.id });
+			this.schematicRenderer.invalidate?.();
+		}
 		this.reportBuildProgress("Building fluids and entities...", 0.8);
 		meshes.push(...(await this.buildFluidSurface(schematicObject)));
 		// ===== entity fallback — astra-written bake normalization (no runtime matrices) =====

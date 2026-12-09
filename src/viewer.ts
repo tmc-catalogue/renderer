@@ -348,6 +348,13 @@ export class SchematicViewer {
 		const r = this.renderer as any;
 		const onBuild = ({ progress }: { progress: number }) =>
 			this.options.onStatus?.({ phase: "building", progress });
+		// The terrain can be shown before fluids, entities and surfaces finish.
+		let previewed = false;
+		const onPreview = () => {
+			previewed = true;
+			this.frameLoaded();
+			this.options.onStatus?.({ phase: "preview", message: displayName });
+		};
 		try {
 			this.options.onStatus?.({ phase: "fetching", message: displayName, progress: 0 });
 			const buffer = await this.download(url);
@@ -368,6 +375,7 @@ export class SchematicViewer {
 			this.pickedStates = undefined;
 			this.source = null;
 			r.eventEmitter.on("buildProgress", onBuild);
+			r.eventEmitter.on("meshesPreview", onPreview);
 			// NOTE: do NOT removeAllSchematics here — loadSchematics replaces the
 			// current schematic itself in singleSchematicMode; a second, racing remove
 			// disposed the in-flight build and the next render came up black
@@ -384,18 +392,7 @@ export class SchematicViewer {
 			this.shapes.clear();
 			if (wrapper)
 				void this.shapes.prefetch(fluidPaletteStates(new SchematicBlocks(wrapper).palette));
-			this.fitGrid();
-			try {
-				if (this.view) this.view.frame();
-				else r.cameraManager?.focusOnSchematics({ animationDuration: 0 });
-			} catch {
-				/* framing optional */
-			}
-			try {
-				r.renderManager?.render();
-			} catch {
-				/* */
-			}
+			if (!previewed) this.frameLoaded();
 			this.options.onStatus?.({ phase: "done", message: displayName, progress: 1 });
 		} catch (err) {
 			this.options.onError?.(err);
@@ -403,6 +400,23 @@ export class SchematicViewer {
 			throw err;
 		} finally {
 			r?.eventEmitter?.off("buildProgress", onBuild);
+			r?.eventEmitter?.off("meshesPreview", onPreview);
+		}
+	}
+
+	private frameLoaded(): void {
+		const r = this.renderer as any;
+		this.fitGrid();
+		try {
+			if (this.view) this.view.frame();
+			else r.cameraManager?.focusOnSchematics({ animationDuration: 0 });
+		} catch {
+			/* framing optional */
+		}
+		try {
+			r.renderManager?.render();
+		} catch {
+			/* */
 		}
 	}
 
