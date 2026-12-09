@@ -46,7 +46,7 @@ import {
 	type IndexedBlocks,
 	type BlockPosition as BlockCoordinates,
 } from "../meshing/SchematicBlocks";
-import { bakeStaticModelParts } from "../meshing/StaticModelParts";
+import { bakeStaticModelParts, placeStaticModelParts } from "../meshing/StaticModelParts";
 import { containsCell } from "../meshing/BlockStates";
 import {
 	allocatedCopyBounds,
@@ -2064,30 +2064,23 @@ export class SchematicObject extends EventEmitter {
 				}
 				return material;
 			};
+			const placements: Array<{ parts: THREE.Mesh[]; cells: typeof entityCells }> = [];
 			for (const [state, cells] of special) {
 				const proto = await cubane.getBlockMesh(state, "plains", true);
-				for (const part of bakeStaticModelParts(proto)) {
+				const parts = bakeStaticModelParts(proto).filter((part) => {
 					const materialList = Array.isArray(part.material) ? part.material : [part.material];
 					if (materialList.some((m: THREE.Material) => m.userData.isWater)) {
 						part.geometry.dispose();
-						continue;
+						return false;
 					}
 					part.geometry.applyMatrix4(proto.matrix);
-					// Opacity changes and teardown belong to this schematic. Texture maps
-					// remain shared with the resource loader, while materials are owned here.
-					const material = Array.isArray(part.material)
-						? part.material.map(ownSpecialMaterial)
-						: ownSpecialMaterial(part.material);
-					const instances = new THREE.InstancedMesh(part.geometry, material, cells.length);
-					const matrix = new THREE.Matrix4();
-					cells.forEach((cell, i) =>
-						instances.setMatrixAt(i, matrix.makeTranslation(cell.x, cell.y, cell.z))
-					);
-					instances.instanceMatrix.needsUpdate = true;
-					instances.computeBoundingSphere();
-					meshes.push(instances);
-				}
+					return true;
+				});
+				placements.push({ parts, cells });
 			}
+			// Opacity changes and teardown belong to this schematic. Texture maps
+			// remain shared with the resource loader, while materials are owned here.
+			meshes.push(...placeStaticModelParts(placements, ownSpecialMaterial));
 		}
 		this.schematicRenderer.invalidate?.();
 		return { meshes, chunkMap: new Map() };
