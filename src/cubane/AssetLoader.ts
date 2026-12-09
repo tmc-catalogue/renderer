@@ -87,6 +87,11 @@ export class AssetLoader {
 		});
 	}
 
+	/** Identifies the enabled pack stack; empty until packs are hashed. */
+	public getResourcePackHash(): string {
+		return this.resourcePackHash;
+	}
+
 	/**
 	 * Rebuild atlas from ResourcePackManager's packs
 	 */

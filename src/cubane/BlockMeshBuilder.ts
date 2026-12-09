@@ -11,6 +11,24 @@ interface GeometryGroup {
 	isLava?: boolean;
 }
 
+/** Everything a block face material is derived from; plain data so it can be persisted. */
+export interface FaceMaterialRecipe {
+	texturePath: string;
+	tint?: [number, number, number];
+	lightEmission?: number;
+	isLiquid?: boolean;
+	isWater?: boolean;
+	isLava?: boolean;
+	isFlowing?: boolean;
+	direction: string;
+	biome?: string;
+	useAtlas: boolean;
+	side: THREE.Side;
+}
+
+/** Kept outside userData so material identity keys stay unchanged. */
+export const faceMaterialRecipes = new WeakMap<THREE.Material, FaceMaterialRecipe>();
+
 const OPPOSITE_FACE: Record<string, keyof NonNullable<BlockModelElement["faces"]>> = {
 	up: "down",
 	down: "up",
@@ -483,7 +501,7 @@ export class BlockMeshBuilder {
 
 			const materialKey = this.getMaterialKey(texturePath, direction, faceData, blockData, biome);
 
-	if (!materialGroups.has(materialKey)) {
+			if (!materialGroups.has(materialKey)) {
 				materialGroups.set(materialKey, {
 					faces: [],
 					material,
@@ -1177,6 +1195,65 @@ export class BlockMeshBuilder {
 		return `${texturePath}_dir:${direction}_tint:${tintIndex}_cull:${cullFace}_block:${blockId}_props:${props}_biome:${biome}_emission:${faceData.light_emission ?? 0}`;
 	}
 
+	/**
+	 * Build a face material from its serializable inputs. Persisted block models
+	 * replay recipes, so cached and freshly built materials stay identical.
+	 */
+	public async materialFromRecipe(recipe: FaceMaterialRecipe): Promise<THREE.Material> {
+		const { texturePath, direction, isLiquid, isWater, isLava } = recipe;
+		const material = await this.assetLoader.getMaterial(texturePath, {
+			tint: recipe.tint ? new THREE.Color(...recipe.tint) : undefined,
+			lightEmission: recipe.lightEmission,
+			isLiquid,
+			isWater,
+			isLava,
+			isFlowing: recipe.isFlowing,
+			faceDirection: direction,
+			forceAnimation: isLiquid,
+			biome: recipe.biome,
+			useAtlas: recipe.useAtlas,
+		} as any);
+
+		// Clone the material to avoid modifying the cached version
+		const clonedMaterial = material.clone();
+		clonedMaterial.side = recipe.side;
+
+		// Copy transparency and rendering properties from base material
+		clonedMaterial.transparent = material.transparent;
+		clonedMaterial.alphaTest = material.alphaTest;
+		clonedMaterial.depthWrite = material.depthWrite;
+		clonedMaterial.opacity = material.opacity;
+
+		// Copy over userData including atlas information
+		clonedMaterial.userData = { ...material.userData };
+		faceMaterialRecipes.set(clonedMaterial, recipe);
+
+		// Additional liquid-specific properties
+		if (isWater) {
+			clonedMaterial.userData.isWater = true;
+			clonedMaterial.userData.faceDirection = direction;
+			clonedMaterial.userData.renderToWaterPass = true;
+		}
+
+		if (isLava) {
+			clonedMaterial.userData.isLava = true;
+			clonedMaterial.userData.faceDirection = direction;
+			clonedMaterial.userData.renderToLavaPass = true;
+			clonedMaterial.userData.lavaAnimationParams = {
+				pulseSpeed: 0.4,
+				pulseMin: 0.4,
+				pulseMax: 0.6,
+			};
+		}
+
+		// Store general liquid status
+		if (isLiquid) {
+			clonedMaterial.userData.isLiquid = true;
+		}
+
+		return clonedMaterial;
+	}
+
 	private async createFaceMaterial(
 		texturePath: string,
 		direction: string,
@@ -1212,26 +1289,6 @@ export class BlockMeshBuilder {
 			const liquidLevel = blockData?.properties?.level;
 			const isFlowing = (isWater || isLava) && liquidLevel !== undefined && liquidLevel !== "0";
 
-			// Material options for AssetLoader
-			const materialOptions: any = {
-				tint: tint,
-				lightEmission: faceData.light_emission,
-				isLiquid: isLiquid,
-				isWater: isWater,
-				isLava: isLava,
-				isFlowing: isFlowing,
-				faceDirection: direction,
-				forceAnimation: isLiquid,
-				biome: biome,
-				useAtlas: useAtlas, // Pass the atlas flag to AssetLoader
-			};
-
-			// Get the base material from AssetLoader
-			const material = await this.assetLoader.getMaterial(texturePath, materialOptions);
-
-			// Clone the material to avoid modifying the cached version
-			const clonedMaterial = material.clone();
-
 			// Determine if this should be double-sided based on element characteristics
 			const isThinElementHeuristic =
 				elementSize && (elementSize[0] < 0.01 || elementSize[1] < 0.01 || elementSize[2] < 0.01);
@@ -1250,51 +1307,28 @@ export class BlockMeshBuilder {
 			// Set sidedness based on element type. A face whose element also defines
 			// the opposite face is one-sided, as in vanilla: drawn double-sided, a
 			// rail's darker underside or scaffolding's inner top z-fights the top.
-			if (
+			const side =
 				!backed &&
 				!isRedstoneTorchElement &&
 				(isThinElementHeuristic ||
 					knownThinTexture ||
 					(faceData.cullface === undefined && !isLiquid))
-			) {
-				clonedMaterial.side = THREE.DoubleSide;
-			} else {
-				clonedMaterial.side = THREE.FrontSide;
-			}
+					? THREE.DoubleSide
+					: THREE.FrontSide;
 
-			// Copy transparency and rendering properties from base material
-			clonedMaterial.transparent = material.transparent;
-			clonedMaterial.alphaTest = material.alphaTest;
-			clonedMaterial.depthWrite = material.depthWrite;
-			clonedMaterial.opacity = material.opacity;
-
-			// Copy over userData including atlas information
-			clonedMaterial.userData = { ...material.userData };
-
-			// Additional liquid-specific properties
-			if (isWater) {
-				clonedMaterial.userData.isWater = true;
-				clonedMaterial.userData.faceDirection = direction;
-				clonedMaterial.userData.renderToWaterPass = true;
-			}
-
-			if (isLava) {
-				clonedMaterial.userData.isLava = true;
-				clonedMaterial.userData.faceDirection = direction;
-				clonedMaterial.userData.renderToLavaPass = true;
-				clonedMaterial.userData.lavaAnimationParams = {
-					pulseSpeed: 0.4,
-					pulseMin: 0.4,
-					pulseMax: 0.6,
-				};
-			}
-
-			// Store general liquid status
-			if (isLiquid) {
-				clonedMaterial.userData.isLiquid = true;
-			}
-
-			return clonedMaterial;
+			return await this.materialFromRecipe({
+				texturePath,
+				tint: tint ? [tint.r, tint.g, tint.b] : undefined,
+				lightEmission: faceData.light_emission,
+				isLiquid,
+				isWater,
+				isLava,
+				isFlowing,
+				direction,
+				biome,
+				useAtlas,
+				side,
+			});
 		} catch (error) {
 			console.warn(`Failed to create material for ${texturePath}:`, error);
 

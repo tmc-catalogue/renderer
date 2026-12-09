@@ -29,6 +29,17 @@ import {
 	forEachIndexedBlock,
 } from "./meshing/SchematicBlocks";
 import { atlasSigns } from "./meshing/SignAtlas";
+import type { FaceMaterialRecipe } from "./cubane/BlockMeshBuilder";
+import {
+	cacheableState,
+	paletteCacheGeneration,
+	paletteCacheKey,
+	readCachedStates,
+	replayCachedModel,
+	replayCachedState,
+	writeCachedStates,
+	type CachedState,
+} from "./meshing/PaletteCache";
 
 export const INVISIBLE_BLOCKS = new Set([
 	"minecraft:air",
@@ -485,6 +496,18 @@ export class WorldMeshBuilder {
 		}
 	}
 
+	/** Palette models that came from the persistent cache, reusable by later passes. */
+	private cachedModels = new Map<string, CachedState>();
+	private materialFromRecipe = (recipe: FaceMaterialRecipe) =>
+		this.cubane.getBlockMeshBuilder().materialFromRecipe(recipe);
+
+	/** A block model, replayed from the palette cache when the palette pass found one. */
+	public async getBlockModel(state: string): Promise<THREE.Object3D | null> {
+		const cached = this.cachedModels.get(state);
+		if (cached) return replayCachedModel(cached, this.materialFromRecipe);
+		return this.cubane.getBlockMesh(state, "plains", true);
+	}
+
 	public async precomputePaletteGeometries(palette: any[], fluidSurface = false): Promise<void> {
 		if (this.disposed) throw new Error("Mesh builder disposed");
 		performanceMonitor.startOperation("precomputePaletteGeometries");
@@ -544,6 +567,16 @@ export class WorldMeshBuilder {
 			}
 		} catch {}
 
+		const packHash = this.cubane.getAssetLoader().getResourcePackHash();
+		const cacheGeneration = packHash ? paletteCacheGeneration(packHash) : "";
+		const cacheKeys = palette.map((entry) =>
+			paletteCacheKey(this.createBlockStringFromPaletteEntry(entry), "plains", fluidSurface)
+		);
+		const cachedStates = cacheGeneration
+			? await readCachedStates(cacheGeneration, cacheKeys)
+			: new Map<string, CachedState>();
+		const freshStates: Array<[string, CachedState]> = [];
+
 		// Process all palette entries
 		const CONCURRENCY_LIMIT = 8;
 		let currentIndex = 0;
@@ -555,12 +588,23 @@ export class WorldMeshBuilder {
 			const biome = "plains";
 
 			try {
-				// Get geometry from Cubane (Main Thread)
-				const cubaneObj = await this.cubane.getBlockMesh(blockString, biome, true);
+				const cached = cachedStates.get(cacheKeys[index]);
+				let extractedGeometries: ProcessedBlockGeometry[];
+				if (cached) {
+					this.cachedModels.set(blockString, cached);
+					extractedGeometries = await replayCachedState(cached, this.materialFromRecipe);
+				} else {
+					// Get geometry from Cubane (Main Thread)
+					const cubaneObj = await this.cubane.getBlockMesh(blockString, biome, true);
+					extractedGeometries = cubaneObj
+						? this.extractAllMeshData(cubaneObj)
+						: this.extractAllMeshData(this.createFallbackObject3D(blockString));
+					// Serialize before the passes below dispose surface and fluid parts.
+					const state =
+						cubaneObj && cacheGeneration && cacheableState(cubaneObj, extractedGeometries);
+					if (state) freshStates.push([cacheKeys[index], state]);
+				}
 				if (this.disposed) return;
-				const extractedGeometries = cubaneObj
-					? this.extractAllMeshData(cubaneObj)
-					: this.extractAllMeshData(this.createFallbackObject3D(blockString));
 
 				// Create material groups for this block type
 				const materialGroups: PaletteMaterialGroup[] = [];
@@ -714,6 +758,7 @@ export class WorldMeshBuilder {
 			this.releasePaletteBlocks(paletteBlockData);
 			throw new Error("Mesh builder disposed");
 		}
+		if (freshStates.length) void writeCachedStates(cacheGeneration, freshStates);
 
 		this.paletteUsesFluidSurface = fluidSurface;
 		this.paletteCache = {
@@ -1622,8 +1667,7 @@ export class WorldMeshBuilder {
 			if (blockEntityMap.size > 0 && blockEntityMap.size < 10000) {
 				// Use spatial cache if available, otherwise build it once
 				let spatialCache = (schematicObject as any)._entitySpatialCache as
-					| Map<string, any[]>
-					| undefined;
+					Map<string, any[]> | undefined;
 
 				if (!spatialCache) {
 					spatialCache = new Map<string, any[]>();

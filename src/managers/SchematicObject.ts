@@ -2066,7 +2066,8 @@ export class SchematicObject extends EventEmitter {
 			};
 			const placements: Array<{ parts: THREE.Mesh[]; cells: typeof entityCells }> = [];
 			for (const [state, cells] of special) {
-				const proto = await cubane.getBlockMesh(state, "plains", true);
+				const proto = await this.worldMeshBuilder.getBlockModel(state);
+				if (!proto) continue;
 				const parts = bakeStaticModelParts(proto).filter((part) => {
 					const materialList = Array.isArray(part.material) ? part.material : [part.material];
 					if (materialList.some((m: THREE.Material) => m.userData.isWater)) {

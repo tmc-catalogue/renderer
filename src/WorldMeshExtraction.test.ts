@@ -48,6 +48,8 @@ function createBuilder(getBlockMesh: (state: string) => Promise<THREE.Object3D>)
 		{
 			getBlockMesh,
 			getBlockOptimizationData: async () => null,
+			// No pack hash keeps the persistent palette cache out of these tests.
+			getAssetLoader: () => ({ getResourcePackHash: () => "" }),
 		} as unknown as Cubane
 	);
 	builders.push(builder);
@@ -127,7 +129,7 @@ describe("shared mesh worker lifetime", () => {
 						wasmMeshBuilderOptions: { enabled: true, maxWorkers: 1 },
 					},
 				} as SchematicRenderer,
-				{} as Cubane
+				{ getAssetLoader: () => ({ getResourcePackHash: () => "" }) } as unknown as Cubane
 			);
 			builders.push(builder);
 			return builder;

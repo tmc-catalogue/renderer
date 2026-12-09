@@ -29,7 +29,10 @@ async function schematic(
 		visible: true,
 		schematicWrapper: { get_dimensions: () => [1, 1, 1] },
 		schematicRenderer: { invalidate: vi.fn() },
-		worldMeshBuilder: { cubane },
+		worldMeshBuilder: {
+			cubane,
+			getBlockModel: (state: string) => cubane.getBlockMesh(state, "plains", true),
+		},
 		buildFluidSurface: async () => [],
 		emitPropertyChanged: vi.fn(),
 		disposeSurfaceResources: vi.fn(),
