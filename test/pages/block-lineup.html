@@ -1,0 +1,24 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Block lineup</title>
+<style>html,body{margin:0;height:100%;background:#0f1117;color:#e7edf8;font:14px system-ui}#report{position:absolute;top:0;left:0;margin:0;padding:8px;z-index:1}#mount{position:absolute;inset:0}</style></head>
+<body><pre id="report">Loading…</pre><div id="mount"></div>
+<script type="module">
+// ?blocks=a,b,c lays the states out in a row, two cells apart, through the real viewer.
+import { createSchematicViewer } from "../../src/viewer";
+import { SchematicWrapper, initializeNucleationWasm } from "../../src/nucleationExports";
+const params = new URLSearchParams(location.search);
+const report = document.getElementById("report");
+const viewer = createSchematicViewer(document.getElementById("mount"), {
+ mode: params.get("mode") || "gpu", vanillaPackUrl: "pack.zip", background: "#0f1117",
+});
+window.viewer = viewer;
+await viewer.init();
+if (params.has("tweaks")) await viewer.ensureTopPack("packs/redstone-tweaks.zip", "Redstone Tweaks");
+await initializeNucleationWasm();
+const w = new SchematicWrapper();
+const blocks = (params.get("blocks") || "minecraft:stone").split(",");
+blocks.forEach((state, i) => w.set_block(i * 2, 0, 0, state.includes(":") ? state : `minecraft:${state}`));
+await viewer.load(URL.createObjectURL(new Blob([w.to_litematic()])), "lineup.litematic");
+report.textContent = "READY";
+window.ready = true;
+</script></body></html>

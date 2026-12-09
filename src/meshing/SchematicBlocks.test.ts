@@ -957,10 +957,8 @@ describe("real multi-region schematics", () => {
 		expect(slice.getMeshRenderingBounds().min.y).toBe(1);
 		expect((await slice.getMeshes()).filter((mesh) => mesh.userData.fluidMesh)).toHaveLength(1);
 		const snapshot = vi.spyOn(schematic, "toSnapshot");
-		expect(viewer.pickBlock(50, 50)).toMatchObject({
-			id: "minecraft:water",
-			position: { x: 16, y: 1, z: 16 },
-		});
+		// fluids are never targeted: the ray passes through the only visible layer
+		expect(viewer.pickBlock(50, 50)).toBeNull();
 		expect(snapshot).not.toHaveBeenCalled();
 		expect(viewer.getMaterials().some(({ id }) => id === "minecraft:water")).toBe(true);
 		await source.setBlock([16, 1, 16], "minecraft:stone");
@@ -1435,7 +1433,13 @@ describe("real multi-region schematics", () => {
 	it("picks a committed layer at its displayed transform after its source rotates", async () => {
 		const schematic = wrapper();
 		schematic.set_block(0, 0, 0, "minecraft:stone");
-		schematic.set_block_in_region("water", 3, 1, 0, "minecraft:water");
+		schematic.set_block_in_region(
+			"water",
+			3,
+			1,
+			0,
+			"minecraft:prismarine_slab[type=double,waterlogged=true]"
+		);
 		const { renderer, add } = scene();
 		const source = add("source", schematic);
 		source.visible = true;
@@ -1458,7 +1462,7 @@ describe("real multi-region schematics", () => {
 		}) as SchematicViewer;
 		await viewer.setLayerView({ top: 1, single: true });
 		const original = viewer.pickBlock(50, 50);
-		expect(original?.id).toBe("minecraft:water");
+		expect(original?.id).toBe("minecraft:prismarine_slab");
 		source.setRotation(new THREE.Euler(0, Math.PI / 2, 0));
 		(source as any).updateTransform();
 		expect(viewer.pickBlock(50, 50)).toEqual(original);

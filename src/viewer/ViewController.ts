@@ -49,6 +49,17 @@ const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft",
 let rawInputSupported = true;
 
 const PLAN_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
+const TOUCHPAD_ROTATE = 0.006; // radians per scrolled pixel
+const TOUCHPAD_GESTURE_MS = 400;
+
+// Two-finger touchpad scrolls arrive as pixel wheel events: Chrome reports their legacy
+// wheelDelta as exactly -3x the delta, mouse wheels in notches of 120.
+const isTouchpadWheel = (e: WheelEvent) => {
+	if (e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL) return false;
+	const legacy = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+	if (legacy) return legacy === -3 * e.deltaY;
+	return e.deltaX !== 0 || !Number.isInteger(e.deltaY);
+};
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
@@ -81,6 +92,7 @@ export class ViewController {
 	private looking: { pointer: number; x: number; y: number } | null = null;
 	private lookDirty = false;
 	private lockLook = false;
+	private touchpadUntil = 0;
 
 	public flySpeed = FLY_SPEED;
 	public lookSensitivity = 1;
@@ -91,6 +103,7 @@ export class ViewController {
 		window.addEventListener("blur", this.onBlur);
 		host.canvas.addEventListener("pointerdown", this.finishTween, true);
 		host.canvas.addEventListener("wheel", this.finishTween, true);
+		host.canvas.addEventListener("wheel", this.onWheel, { capture: true, passive: false });
 		host.canvas.addEventListener("pointerdown", this.onPointerDown);
 		window.addEventListener("pointermove", this.onPointerMove);
 		document.addEventListener("mousemove", this.onLockedMove);
@@ -139,6 +152,22 @@ export class ViewController {
 		if (destination) this.startTween(destination);
 	}
 
+	/** Glide the orbit camera to look at its target from `direction` (world space). */
+	lookFrom(direction: THREE.Vector3): void {
+		if (this.mode !== "orbit") return;
+		const from = this.tween ? this.tween.to : this.capture();
+		const distance = from.position.distanceTo(from.target);
+		const dir = direction.clone().normalize();
+		// straight up or down: lean a hair south so north stays at the top of the screen
+		if (Math.abs(dir.y) > 0.999) dir.z = 1e-3;
+		this.tween = null;
+		this.startTween({
+			...from,
+			position: from.target.clone().addScaledVector(dir.normalize(), distance),
+			target: from.target.clone(),
+		});
+	}
+
 	/** In explore, a click captures the mouse like the game does; Esc releases it. */
 	/** Capture the mouse now (must run inside a click or key handler). */
 	lockPointer(): void {
@@ -185,6 +214,7 @@ export class ViewController {
 		window.removeEventListener("blur", this.onBlur);
 		this.host.canvas.removeEventListener("pointerdown", this.finishTween, true);
 		this.host.canvas.removeEventListener("wheel", this.finishTween, true);
+		this.host.canvas.removeEventListener("wheel", this.onWheel, true);
 		this.host.canvas.removeEventListener("pointerdown", this.onPointerDown);
 		window.removeEventListener("pointermove", this.onPointerMove);
 		document.removeEventListener("mousemove", this.onLockedMove);
@@ -431,6 +461,57 @@ export class ViewController {
 		this.apply(tween.to);
 		this.applyBindings();
 	};
+
+	// Touchpads: two-finger scroll orbits (pans in plan, or with Shift), looks around in
+	// explore; pinch (a ctrl+wheel) still zooms through OrbitControls.
+	private onWheel = (e: WheelEvent) => {
+		if (e.ctrlKey) return;
+		const now = performance.now();
+		// a gesture's inertia tail can look like a mouse; keep classifying it as one
+		if (now > this.touchpadUntil && !isTouchpadWheel(e)) return;
+		this.touchpadUntil = now + TOUCHPAD_GESTURE_MS;
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		if (this.tween) return;
+		if (this.mode === "explore") return this.look(e.deltaX, e.deltaY);
+		if (this.mode === "plan" || e.shiftKey) this.touchpadPan(e.deltaX, e.deltaY);
+		else this.touchpadOrbit(e.deltaX, e.deltaY);
+	};
+
+	private touchpadOrbit(dx: number, dy: number): void {
+		const controls = this.host.controls();
+		if (!controls) return;
+		const camera = this.host.camera();
+		const offset = camera.position.clone().sub(controls.target);
+		const spherical = new THREE.Spherical().setFromVector3(offset);
+		spherical.theta -= dx * TOUCHPAD_ROTATE;
+		spherical.phi = THREE.MathUtils.clamp(
+			spherical.phi - dy * TOUCHPAD_ROTATE,
+			Math.max(controls.minPolarAngle, 1e-3),
+			Math.min(controls.maxPolarAngle, Math.PI - 1e-3)
+		);
+		camera.position.copy(controls.target).add(offset.setFromSpherical(spherical));
+		camera.lookAt(controls.target);
+		controls.update();
+		this.host.invalidate();
+	}
+
+	private touchpadPan(dx: number, dy: number): void {
+		const controls = this.host.controls();
+		if (!controls) return;
+		const camera = this.host.camera();
+		const distance = camera.position.distanceTo(controls.target);
+		const perPixel =
+			(2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) /
+			Math.max(this.host.canvas.clientHeight, 1);
+		const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
+		const up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
+		const move = right.multiplyScalar(dx * perPixel).addScaledVector(up, -dy * perPixel);
+		camera.position.add(move);
+		controls.target.add(move);
+		controls.update();
+		this.host.invalidate();
+	}
 
 	private onPointerDown = (e: PointerEvent) => {
 		if (this.mode !== "explore" || this.tween || this.looking) return;

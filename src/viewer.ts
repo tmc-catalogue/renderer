@@ -9,10 +9,12 @@
 //	viewer.dispose();
 import * as THREE from "three";
 import { SchematicRenderer } from "./SchematicRenderer";
-import { SchematicBlocks } from "./meshing/SchematicBlocks";
+import { SchematicBlocks, fluidPaletteStates } from "./meshing/SchematicBlocks";
+import { BlockShapes, isPickable } from "./viewer/BlockShapes";
 import type { SchematicWrapper } from "./nucleationExports";
 import { FloorGrid } from "./viewer/FloorGrid";
 import { ViewController, type ViewMode } from "./viewer/ViewController";
+import { NavCube } from "./viewer/NavCube";
 
 export type { ViewMode };
 
@@ -29,6 +31,8 @@ export interface ViewerStatus {
 export interface SchematicViewerOptions {
 	/** Build mode. "auto" (default): gpu-pull on WebGPU, batched CPU otherwise. */
 	mode?: ViewerMode;
+	/** Orientation cube in the top-left corner while orbiting (default true). */
+	navCube?: boolean;
 	/** Camera controls flavor (default "shulkr" — smooth orbit + WASD). */
 	controls?: ViewerControls;
 	/** Optional URL of a vanilla resource pack zip; without it blocks use placeholder textures. */
@@ -97,9 +101,11 @@ export class SchematicViewer {
 	private loadChain: Promise<void> = Promise.resolve();
 	private grid: FloorGrid | null = null;
 	private view: ViewController | null = null;
+	private navCube: NavCube | null = null;
 	private materialCache: MaterialCount[] | null = null;
 	private materialCacheRevision?: number;
 	private highlight: THREE.LineSegments | null = null;
+	private blockShapes?: BlockShapes;
 	private source: any = null;
 	private observedSource: any = null;
 	private refreshLayerListener?: () => void;
@@ -283,6 +289,32 @@ export class SchematicViewer {
 		return run;
 	}
 
+	/** Remove the displayed schematic, leaving an empty scene ready for the next load. */
+	async unload(): Promise<void> {
+		const gen = ++this.loadGen;
+		const prev = this.loadChain;
+		const run = (async () => {
+			await prev.catch(() => {});
+			if (gen !== this.loadGen) return;
+			const r = this.renderer as any;
+			this.layerGen++;
+			this.layers = null;
+			this.slice = null;
+			this.observeLayerSource(null);
+			this.pickedEntities = undefined;
+			this.pickedStates = undefined;
+			this.highlightBlock(null);
+			this.source = null;
+			this.currentUrl = null;
+			this.materialCache = null;
+			await r?.schematicManager?.removeAllSchematics?.();
+			this.syncNavCube();
+			r?.invalidate?.();
+		})();
+		this.loadChain = run;
+		return run;
+	}
+
 	private async download(url: string): Promise<ArrayBuffer> {
 		const res = await fetch(url);
 		if (!res.ok) throw new Error(`fetch failed: ${res.status} ${url}`);
@@ -347,6 +379,11 @@ export class SchematicViewer {
 			await this.source?.whenMeshesReady?.();
 			this.materialCache = null;
 			this.highlightBlock(null);
+			this.syncNavCube();
+			const wrapper = this.source?.schematicWrapper;
+			this.shapes.clear();
+			if (wrapper)
+				void this.shapes.prefetch(fluidPaletteStates(new SchematicBlocks(wrapper).palette));
 			this.fitGrid();
 			try {
 				if (this.view) this.view.frame();
@@ -405,12 +442,31 @@ export class SchematicViewer {
 			setContinuous: (reason, active) => renderer.setContinuous(reason, active),
 			setGlideEnabled: (enabled) => cm.shulkrControls?.setEnabled(enabled),
 		});
+		if (this.options.navCube ?? true) {
+			this.navCube = new NavCube(this.container, {
+				lookFrom: (direction) => this.view?.lookFrom(direction),
+				home: () => this.view?.frame(),
+			});
+			this.syncNavCube();
+			this.view.onModeChange(() => this.syncNavCube());
+		}
 		const focus = new THREE.Vector3();
 		cm.frameHooks.add((dt: number) => {
 			this.view?.update(dt);
+			this.navCube?.update(camera());
 			const target = controls()?.target;
 			this.grid?.update(camera(), focus.copy(target ?? camera().position));
 		});
+	}
+
+	private get shapes(): BlockShapes {
+		return (this.blockShapes ??= new BlockShapes((state) =>
+			(this.renderer as any).cubane.getBlockMesh(state, "plains", true)
+		));
+	}
+
+	private syncNavCube(): void {
+		this.navCube?.setVisible(this.view?.viewMode === "orbit" && !!this.schematic);
 	}
 
 	private get schematic(): any {
@@ -736,11 +792,16 @@ export class SchematicViewer {
 		};
 		const hiddenCells = schematic.hiddenCells;
 		const size = box.getSize(new THREE.Vector3()).length() + 2;
+		const local = new THREE.Ray();
 		for (let i = 0; i < size * 3; i++) {
 			if (!box.containsPoint(cell)) break;
 			if (!hiddenCells?.has(`${cell.x},${cell.y},${cell.z}`)) {
 				const state = blocks.readState(cell.x, cell.y, cell.z, memoize);
-				if (state && !isAir(state.split("[", 1)[0])) return this.describeBlock(blocks, cell, state);
+				if (state && isPickable(state)) {
+					local.origin.copy(ray.origin).sub(cell);
+					local.direction.copy(ray.direction);
+					if (this.shapes.hit(state, local)) return this.describeBlock(blocks, cell, state);
+				}
 			}
 			if (tMax.x < tMax.y && tMax.x < tMax.z) {
 				cell.x += step.x;
@@ -811,8 +872,21 @@ export class SchematicViewer {
 		if (position && schematic) {
 			schematic.group.updateWorldMatrix(true, false);
 			this.highlight.parent?.updateWorldMatrix(true, false);
+			// outline the block's visible shape, not its whole cell
+			const state = new SchematicBlocks(schematic.schematicWrapper).readState(
+				position.x,
+				position.y,
+				position.z
+			);
+			const shape = this.shapes.box(state ?? "");
+			const size = shape.getSize(new THREE.Vector3()).max(new THREE.Vector3(0.02, 0.02, 0.02));
+			const center = shape.getCenter(new THREE.Vector3());
 			this.highlight.matrix
-				.makeTranslation(position.x, position.y, position.z)
+				.compose(
+					center.add(new THREE.Vector3(position.x, position.y, position.z)),
+					new THREE.Quaternion(),
+					size
+				)
 				.premultiply(schematic.group.matrixWorld);
 			if (this.highlight.parent)
 				this.highlight.matrix.premultiply(this.highlight.parent.matrixWorld.clone().invert());
@@ -863,6 +937,8 @@ export class SchematicViewer {
 		this.pickedStates = undefined;
 		this.ro?.disconnect();
 		this.view?.dispose();
+		this.navCube?.dispose();
+		this.navCube = null;
 		this.grid?.dispose();
 		this.view = null;
 		this.grid = null;
