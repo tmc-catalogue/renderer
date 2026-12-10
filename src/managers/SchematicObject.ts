@@ -98,6 +98,7 @@ export class SchematicObject extends EventEmitter {
 	private hasBuiltMeshes = false;
 	private visibilityBuildPending = false;
 	private disposed = false;
+	private batchedCompletionTimers?: Set<ReturnType<typeof setTimeout>>;
 
 	public get hasAnimatedSurfaces(): boolean {
 		return (
@@ -2595,8 +2596,10 @@ export class SchematicObject extends EventEmitter {
 		this.reportBuildProgress("Build complete!", 1.0, totalChunks, processedCount);
 
 		// Dispatch completion event
-		if (typeof window !== "undefined") {
-			setTimeout(() => {
+		if (!this.disposed && typeof window !== "undefined") {
+			const timers = (this.batchedCompletionTimers ??= new Set());
+			const timer = setTimeout(() => {
+				timers.delete(timer);
 				window.dispatchEvent(
 					new CustomEvent("schematicRenderComplete", {
 						detail: {
@@ -2612,6 +2615,7 @@ export class SchematicObject extends EventEmitter {
 					})
 				);
 			}, 100);
+			timers.add(timer);
 		}
 
 		console.log(`[PhaseTiming] scene-add: ${(performance.now() - __pt).toFixed(0)}ms`);
@@ -2895,6 +2899,8 @@ export class SchematicObject extends EventEmitter {
 		this.disposed = true;
 		if (this._propertyWatcherTimer !== null) clearTimeout(this._propertyWatcherTimer);
 		this._propertyWatcherTimer = null;
+		this.batchedCompletionTimers?.forEach((timer) => clearTimeout(timer));
+		this.batchedCompletionTimers?.clear();
 		this.group.removeFromParent();
 		await Promise.allSettled([this.meshesReady, this.editQueue]);
 		this.clearBuiltMeshes();

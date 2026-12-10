@@ -316,6 +316,36 @@ describe("real multi-region schematics", () => {
 		}
 	});
 
+	it("cancels pending batched render completion events when the schematic is disposed", async () => {
+		vi.useFakeTimers();
+		const onComplete = vi.fn();
+		window.addEventListener("schematicRenderComplete", onComplete);
+		try {
+			const schematic = wrapper();
+			schematic.set_block(0, 0, 0, "minecraft:stone");
+			const object = scene().add("batched completion", schematic);
+
+			await object.buildSchematicMeshesBatched(object);
+			await vi.advanceTimersByTimeAsync(99);
+			expect(onComplete).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(onComplete).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					detail: expect.objectContaining({ schematicId: object.id, batched: true }),
+				})
+			);
+
+			await object.buildSchematicMeshesBatched(object);
+			await object.buildSchematicMeshesBatched(object);
+			await object.dispose();
+			await vi.advanceTimersByTimeAsync(100);
+			expect(onComplete).toHaveBeenCalledTimes(1);
+		} finally {
+			window.removeEventListener("schematicRenderComplete", onComplete);
+			vi.useRealTimers();
+		}
+	});
+
 	it("reads a broad clip through the typed iterator and still filters its boundary cells", () => {
 		const schematic = wrapper();
 		schematic.set_block(0, 0, 0, "minecraft:stone");

@@ -92,7 +92,8 @@ describe("vanilla fluid surfaces", () => {
 	});
 	it("keeps corners level against solid non-occluding blocks like glass, unlike air", () => {
 		const top = (neighbor: string) =>
-			surface({ "2,1,2": "water[level=4]", "1,1,2": neighbor }).meshes[0].geometry.boundingBox!.max.y;
+			surface({ "2,1,2": "water[level=4]", "1,1,2": neighbor }).meshes[0].geometry.boundingBox!.max
+				.y;
 		expect(top("glass")).toBeCloseTo(top("hopper"));
 		expect(top("glass")).toBeGreaterThan(top("air"));
 		expect(top("scaffolding")).toBeCloseTo(top("air"));
