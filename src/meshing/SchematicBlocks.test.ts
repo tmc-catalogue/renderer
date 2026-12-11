@@ -930,6 +930,28 @@ describe("real multi-region schematics", () => {
 		);
 	});
 
+	it("defers sign textures once for a schematic and skips the gate for a schematic without signs", async () => {
+		const original = wrapper();
+		original.set_block(0, 0, 0, "minecraft:stone");
+		const object = scene().add("sign bake gate", original);
+		const beforeBake = vi.fn(async () => {});
+		const getBlockMesh = vi.fn(async () => {
+			expect(beforeBake).toHaveBeenCalledOnce();
+			return new THREE.Group();
+		});
+		const builder = { cubane: { getBlockMesh } };
+		const build = () =>
+			WorldMeshBuilder.prototype.buildSignMeshes.call(builder, object, { beforeBake });
+		expect(await build()).toHaveLength(0);
+		expect(beforeBake).not.toHaveBeenCalled();
+		for (const x of [1, 2]) {
+			original.set_block_from_string(x, 0, 0, "minecraft:oak_sign[rotation=0]");
+			original.setBlockEntity(x, 0, 0, "minecraft:sign", '{front_text:{messages:["骨"]}}');
+		}
+		expect(await build()).toHaveLength(2);
+		expect(getBlockMesh).toHaveBeenCalledTimes(2);
+	});
+
 	it.each(["litematic", "schem"])(
 		"passes both Unicode sign faces through a %s round trip",
 		async (format) => {

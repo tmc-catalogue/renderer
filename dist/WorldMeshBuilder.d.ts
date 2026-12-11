@@ -144,7 +144,10 @@ export declare class WorldMeshBuilder {
      * nothing for signs (cubane returns empty when called without NBT), so there's no
      * doubling.
      */
-    buildSignMeshes(schematicObject: SchematicObject): Promise<THREE.Object3D[]>;
+    buildSignMeshes(schematicObject: SchematicObject, { beforeBake, isCancelled, }?: {
+        beforeBake?: () => Promise<void>;
+        isCancelled?: () => boolean;
+    }): Promise<THREE.Object3D[]>;
     getChunkMesh(chunkData: {
         blocks: Array<number[]> | Int32Array;
         chunk_x: number;

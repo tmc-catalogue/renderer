@@ -12,6 +12,11 @@ type GridVolume = {
     size: BlockCoordinates;
     occupied?: number;
 };
+type SchematicMeshBuild = {
+    meshes: THREE.Object3D[];
+    chunkMap: Map<string, THREE.Object3D[]>;
+    previewShown?: boolean;
+};
 export declare class SchematicObject extends EventEmitter {
     private static readonly builderQueues;
     private static readonly schematicRevisions;
@@ -200,10 +205,7 @@ export declare class SchematicObject extends EventEmitter {
     private reportBuildProgress;
     buildSchematicMeshes(schematicObject: SchematicObject, chunkDimensions?: any, buildMode?: MeshBuildingMode, prepared?: {
         volume?: GridVolume;
-    }): Promise<{
-        meshes: any[];
-        chunkMap: Map<string, any[]>;
-    }>;
+    }): Promise<SchematicMeshBuild>;
     buildSchematicMeshesImmediate(schematicObject: SchematicObject, chunkDimensions?: any): Promise<{
         meshes: THREE.Object3D[];
         chunkMap: Map<string, THREE.Object3D[]>;

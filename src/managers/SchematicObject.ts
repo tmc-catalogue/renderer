@@ -64,6 +64,32 @@ import { disposeRecordMeshes } from "../meshing/RecordRenderer";
 import { EditableRegionHighlight } from "./highlight/EditableRegionHighlight";
 
 type GridVolume = { origin: BlockCoordinates; size: BlockCoordinates; occupied?: number };
+type SchematicMeshBuild = {
+	meshes: THREE.Object3D[];
+	chunkMap: Map<string, THREE.Object3D[]>;
+	previewShown?: boolean;
+};
+
+function afterPreviewFrame(): Promise<void> {
+	if (
+		typeof requestAnimationFrame !== "function" ||
+		(typeof document !== "undefined" && document.hidden)
+	) {
+		return Promise.resolve();
+	}
+	return new Promise((resolve) => {
+		const frame = requestAnimationFrame(() => {
+			clearTimeout(timeout);
+			// Run in a task after the render callbacks for this frame.
+			setTimeout(resolve, 0);
+		});
+		// A tab can stop receiving frames while a build is waiting here.
+		const timeout = setTimeout(() => {
+			cancelAnimationFrame(frame);
+			resolve();
+		}, 50);
+	});
+}
 
 export class SchematicObject extends EventEmitter {
 	private static readonly builderQueues = new WeakMap<WorldMeshBuilder, Promise<void>>();
@@ -881,6 +907,7 @@ export class SchematicObject extends EventEmitter {
 	public async export(options: ExportOptions = {}): Promise<ExportResult> {
 		// Wait for meshes to be ready
 		await this.meshesReady;
+		await this.editQueue;
 
 		const exporter = new SchematicExporter();
 
@@ -979,19 +1006,12 @@ export class SchematicObject extends EventEmitter {
 
 		const revision = this.schematicRevision;
 		const wrapper = this.schematicWrapper;
-		const { meshes, chunkMap } = await this.withBuilder(async () => {
-			if (this.disposed) return { meshes: [], chunkMap: new Map() };
+		const { meshes, chunkMap, previewShown } = await this.withBuilder(async () => {
+			if (this.disposed) return { meshes: [], chunkMap: new Map(), previewShown: false };
 			const mode = this.schematicRenderer.options.meshBuildingMode || "incremental";
 			const volume =
 				mode === "gpu" || mode === "gpu-pull" ? this.getVisibleGridVolume() : undefined;
 			const result = await this.buildSchematicMeshes(this, this.chunkDimensions, mode, { volume });
-			// Sign block entities are rendered independently of the meshing backend.
-			try {
-				const signMeshes = await this.worldMeshBuilder.buildSignMeshes(this);
-				result.meshes.push(...(signMeshes as THREE.Mesh[]));
-			} catch (e) {
-				console.warn("[SchematicObject] sign build failed", e);
-			}
 			this.applyPropertiesToObjects(result.meshes);
 			return result;
 		});
@@ -1023,6 +1043,29 @@ export class SchematicObject extends EventEmitter {
 
 		this.updateTransform(); // This will apply position, rotation, and scale to the group
 		this.updateGroupVisibility();
+		this.animatedSurfaces = this.meshes.filter((mesh) => mesh.userData.animatedSurface);
+		if (!this.disposed) {
+			try {
+				const signMeshes = await this.worldMeshBuilder.buildSignMeshes(this, {
+					beforeBake: async () => {
+						if (!this.group.visible || meshes.length === 0) return;
+						if (!previewShown) {
+							this.schematicRenderer.eventEmitter?.emit("meshesPreview", { schematicId: this.id });
+						}
+						this.schematicRenderer.invalidate?.();
+						await afterPreviewFrame();
+					},
+					isCancelled: () => this.disposed,
+				});
+				this.meshes.push(...(signMeshes as THREE.Mesh[]));
+				if (!this.disposed) {
+					this.applyPropertiesToObjects(signMeshes);
+					for (const mesh of signMeshes) this.group.add(mesh);
+				}
+			} catch (error) {
+				console.warn("[SchematicObject] sign build failed", error);
+			}
+		}
 		if (this.disposed) {
 			this.clearBuiltMeshes();
 			return;
@@ -1030,7 +1073,6 @@ export class SchematicObject extends EventEmitter {
 		this.hasBuiltMeshes = true;
 		this.builtSchematicRevision = revision;
 		this.builtSchematicWrapper = wrapper;
-		this.animatedSurfaces = this.meshes.filter((mesh) => mesh.userData.animatedSurface);
 
 		this.group.updateMatrixWorld(true);
 		this.group.updateWorldMatrix(true, true);
@@ -1109,7 +1151,7 @@ export class SchematicObject extends EventEmitter {
 		},
 		buildMode: MeshBuildingMode = this.schematicRenderer.options.meshBuildingMode || "incremental",
 		prepared?: { volume?: GridVolume }
-	) {
+	): Promise<SchematicMeshBuild> {
 		if (!prepared) schematicObject.invalidateSchematicData();
 		// Start performance monitoring session
 		const sessionId = performanceMonitor.startSession(this.id, buildMode);
@@ -1973,7 +2015,7 @@ export class SchematicObject extends EventEmitter {
 	private async buildGpuPull(
 		schematicObject: SchematicObject,
 		volume: GridVolume
-	): Promise<{ meshes: any[]; chunkMap: Map<string, any[]> }> {
+	): Promise<SchematicMeshBuild> {
 		if (this.shouldUseBatchedMeshing(volume)) {
 			this.gpuBuilt = false;
 			return this.buildSchematicMeshesBatched(schematicObject, this.chunkDimensions, true);
@@ -1998,7 +2040,8 @@ export class SchematicObject extends EventEmitter {
 			mesh.updateMatrix();
 		}
 		// A first build shows the terrain while fluids, entities and surfaces follow.
-		if (!this.hasBuiltMeshes) {
+		const previewShown = !this.hasBuiltMeshes && meshes.length > 0;
+		if (previewShown) {
 			this.applyPropertiesToObjects(meshes);
 			this.group.add(...meshes);
 			this.schematicRenderer.eventEmitter?.emit("meshesPreview", { schematicId: this.id });
@@ -2092,7 +2135,7 @@ export class SchematicObject extends EventEmitter {
 			meshes.push(...placeStaticModelParts(placements, ownSpecialMaterial));
 		}
 		this.schematicRenderer.invalidate?.();
-		return { meshes, chunkMap: new Map() };
+		return { meshes, chunkMap: new Map(), previewShown };
 	}
 
 	/** Dispose cached surface resources even when clipping left no attached meshes. */

@@ -1449,7 +1449,13 @@ export class WorldMeshBuilder {
 	 * nothing for signs (cubane returns empty when called without NBT), so there's no
 	 * doubling.
 	 */
-	public async buildSignMeshes(schematicObject: SchematicObject): Promise<THREE.Object3D[]> {
+	public async buildSignMeshes(
+		schematicObject: SchematicObject,
+		{
+			beforeBake,
+			isCancelled,
+		}: { beforeBake?: () => Promise<void>; isCancelled?: () => boolean } = {}
+	): Promise<THREE.Object3D[]> {
 		const schematic = schematicObject.schematicWrapper;
 		const signId = (id: string) => typeof id === "string" && id.toLowerCase().endsWith("sign");
 		const blocks = new SchematicBlocks(schematic);
@@ -1477,6 +1483,7 @@ export class WorldMeshBuilder {
 		const out: THREE.Object3D[] = [];
 
 		for (const [key, pos] of signs) {
+			if (isCancelled?.()) break;
 			if (schematicObject.hiddenCells?.has(key)) continue;
 			if (
 				bounds?.enabled &&
@@ -1495,6 +1502,11 @@ export class WorldMeshBuilder {
 			const entity = blocks.readBlockEntity(...pos, signId);
 			if (!entity) continue;
 			const nbt = entity.nbt || entity;
+			if (beforeBake) {
+				await beforeBake();
+				beforeBake = undefined;
+				if (isCancelled?.()) break;
+			}
 
 			try {
 				const mesh = await this.cubane.getBlockMesh(blockString, "plains", false, nbt);
@@ -1511,7 +1523,7 @@ export class WorldMeshBuilder {
 			}
 		}
 
-		return atlasSigns(out);
+		return isCancelled?.() ? out : atlasSigns(out);
 	}
 
 	public async getChunkMesh(

@@ -153,6 +153,85 @@ describe("incremental chunk edits", () => {
 });
 
 describe("surface edit lifecycle", () => {
+	it("shows terrain before baking signs and waits for signs before reporting the build ready", async () => {
+		const { object } = buildableSchematic();
+		const sign = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+		let startFrame!: FrameRequestCallback;
+		let previewReached!: () => void;
+		const preview = new Promise<void>((resolve) => {
+			previewReached = resolve;
+		});
+		const bake = vi.fn(async () => [sign]);
+		const rendered = vi.fn();
+		let previewRequested = false;
+		const requestFrame = globalThis.requestAnimationFrame;
+		vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+			if (!previewRequested) return requestFrame(callback);
+			startFrame = callback;
+			previewReached();
+			return 1;
+		});
+		object.sceneManager.schematicRenderer.options.callbacks = { onSchematicRendered: rendered };
+		object.schematicRenderer.eventEmitter = {
+			emit: vi.fn((event) => {
+				if (event === "meshesPreview") previewRequested = true;
+			}),
+		};
+		object.worldMeshBuilder.buildSignMeshes.mockImplementation(
+			async (_object: SchematicObject, options: { beforeBake(): Promise<void> }) => {
+				await options.beforeBake();
+				return bake();
+			}
+		);
+		try {
+			object.meshesReady = object.buildMeshes();
+			expect(
+				await Promise.race([preview.then(() => true), object.meshesReady.then(() => false)])
+			).toBe(true);
+			expect(object.group.children).toHaveLength(1);
+			expect(object.schematicRenderer.eventEmitter.emit).toHaveBeenCalledWith("meshesPreview", {
+				schematicId: object.id,
+			});
+			expect(bake).not.toHaveBeenCalled();
+			expect(rendered).not.toHaveBeenCalled();
+			startFrame(0);
+			await object.whenMeshesReady();
+			expect(bake).toHaveBeenCalledOnce();
+			expect(object.group.children).toContain(sign);
+			expect(rendered).toHaveBeenCalledOnce();
+		} finally {
+			vi.unstubAllGlobals();
+			await object.dispose();
+		}
+	});
+
+	it("releases a pending sign if the schematic is disposed while the sign is baking", async () => {
+		const { object } = buildableSchematic();
+		const sign = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+		const release = vi.spyOn(sign.geometry, "dispose");
+		let startBake!: () => void;
+		let finishBake!: () => void;
+		const baking = new Promise<void>((resolve) => {
+			startBake = resolve;
+		});
+		const pending = new Promise<void>((resolve) => {
+			finishBake = resolve;
+		});
+		object.worldMeshBuilder.buildSignMeshes.mockImplementation(async () => {
+			startBake();
+			await pending;
+			return [sign];
+		});
+		object.meshesReady = object.buildMeshes();
+		await baking;
+		const disposed = object.dispose();
+		finishBake();
+		await disposed;
+		expect(sign.parent).toBeNull();
+		expect(object.group.children).toHaveLength(0);
+		expect(release).toHaveBeenCalledOnce();
+	});
+
 	it("does not let concurrent schematics replace a shared builder palette mid-build", async () => {
 		const first = buildableSchematic(),
 			second = buildableSchematic();
