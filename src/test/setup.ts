@@ -107,6 +107,15 @@ class MockWorker {
 
 global.Worker = MockWorker as unknown as typeof Worker;
 
+// Exercise the local decode fallback in tests without a browser worker runtime.
+vi.mock("../workers/UnihexFont.worker?worker&inline", () => ({
+	default: class {
+		constructor() {
+			throw new Error("Worker unavailable in this test environment");
+		}
+	},
+}));
+
 // Mock WASM modules
 vi.mock("nucleation", () => ({
 	default: vi.fn().mockResolvedValue(undefined),

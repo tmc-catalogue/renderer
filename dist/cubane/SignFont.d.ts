@@ -32,6 +32,8 @@ export declare class SignFont {
     private readonly textures;
     private readonly outlines;
     private readonly glyphs;
+    private readonly hexArchives;
+    private readonly unihex;
     private readonly faces;
     private disposed;
     constructor(assets: AssetLoader);
@@ -44,7 +46,6 @@ export declare class SignFont {
     private getTexture;
     private bitmapProvider;
     private hexProvider;
-    private loadHex;
     private decodeHexGlyph;
     private legacyProvider;
     private outlineProvider;

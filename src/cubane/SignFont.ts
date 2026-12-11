@@ -1,6 +1,6 @@
-import JSZip from "jszip";
 import type { AssetLoader } from "./AssetLoader";
 import { readFontCoverage } from "./SignFontCoverage";
+import { UnihexDecoder } from "./UnihexDecoder";
 
 export const DEFAULT_SIGN_FONT = "minecraft:default";
 
@@ -101,6 +101,8 @@ export class SignFont {
 		Promise<{ family: string; covers: (codePoint: number) => boolean } | undefined>
 	>();
 	private readonly glyphs = new Map<string, Map<number, Promise<SignGlyph | undefined>>>();
+	private readonly hexArchives = new Map<string, Promise<Blob | undefined>>();
+	private readonly unihex = new UnihexDecoder();
 	private readonly faces = new Set<FontFace>();
 	private disposed = false;
 
@@ -108,6 +110,8 @@ export class SignFont {
 
 	public dispose(): void {
 		this.disposed = true;
+		this.unihex.dispose();
+		this.hexArchives.clear();
 		for (const face of this.faces) document.fonts.delete(face);
 		this.faces.clear();
 	}
@@ -295,37 +299,21 @@ export class SignFont {
 	}
 
 	private hexProvider(def: Extract<Definition, { type: "unihex" }>): Provider {
-		let hex: Promise<Map<number, string>>;
+		const archive = identifier(def.hex_file);
 		return async (cp) => {
-			hex ??= this.loadHex(def.hex_file);
-			const value = (await hex).get(cp);
+			let load = this.hexArchives.get(archive);
+			if (!load) {
+				load = this.assets.getResourceBlob(assetPath(archive)).catch(() => undefined);
+				this.hexArchives.set(archive, load);
+			}
+			const blob = await load;
+			if (!blob || this.disposed) return undefined;
+			const value = await this.unihex.lookup(archive, blob, cp);
 			if (value === undefined) return undefined;
 			const glyph = this.decodeHexGlyph(value, cp, def.size_overrides);
-			glyph.vanilla = identifier(def.hex_file) === "minecraft:font/unifont.zip";
+			glyph.vanilla = archive === "minecraft:font/unifont.zip";
 			return glyph;
 		};
-	}
-
-	private async loadHex(file: string): Promise<Map<number, string>> {
-		const glyphs = new Map<number, string>();
-		try {
-			const blob = await this.assets.getResourceBlob(assetPath(file));
-			if (!blob || this.disposed) return glyphs;
-			const zip = await JSZip.loadAsync(await blob.arrayBuffer());
-			for (const entry of Object.values(zip.files)) {
-				if (entry.dir || !entry.name.endsWith(".hex")) continue;
-				const contents = await entry.async("string");
-				for (const [, cp, bits] of contents.matchAll(
-					/^([0-9a-f]{4,6}):([0-9a-f]{32}|[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128})\r?$/gim
-				)) {
-					const codePoint = Number.parseInt(cp, 16);
-					if (codePoint <= 0x10ffff) glyphs.set(codePoint, bits);
-				}
-			}
-		} catch {
-			// One unreadable provider must not block the rest of the font stack.
-		}
-		return glyphs;
 	}
 
 	private decodeHexGlyph(value: string, cp: number, overrides: HexOverride[] = []): BitmapGlyph {
