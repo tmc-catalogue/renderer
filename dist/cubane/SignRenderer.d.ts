@@ -2,8 +2,7 @@ import * as THREE from "three";
 import { AssetLoader } from "./AssetLoader";
 export declare class SignRenderer {
     private assetLoader;
-    private fontData;
-    private fontPromise;
+    private fonts;
     private basePixelCache;
     private textureCache;
     private cacheGeneration;
@@ -40,21 +39,22 @@ export declare class SignRenderer {
      */
     private cubeFaceUVs;
     private extractSignText;
-    /** A raw NBT message → the literal string we hand to `parse_text_component`. */
-    private messageToString;
     private getSignTexture;
+    private cacheTexture;
     private getBasePixels;
     private imageDataToCanvas;
     private makeCanvas;
-    private ensureFont;
+    private resolveLine;
     private compositeSignWithText;
-    private renderSegments;
+    private layoutGlyphLine;
     private blitGlyph;
-    private segmentsWidth;
-    /** Latin-1 bytes (the ascii font sheet is indexed 0-255). */
-    private toBytes;
+    private canvasFont;
+    private drawFontSpan;
+    private renderNativeLine;
+    private outlineColor;
     private parseTextComponent;
     private parseJsonValue;
+    private unpackRgb;
     private textColorRgb;
 }
 //# sourceMappingURL=SignRenderer.d.ts.map

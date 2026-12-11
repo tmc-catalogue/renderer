@@ -23,7 +23,9 @@ const emptyFluidTextures = (): FluidTextures =>
 /** Map category/namespace:path to the matching ZIP asset, without aliasing vanilla. */
 function resourceZipPath(path: string): string {
 	const match = /^([^/]+)\/([a-z0-9_.-]+):(.+)$/.exec(path);
-	return match ? `assets/${match[2]}/${match[1]}/${match[3]}` : `assets/minecraft/${path}`;
+	if (match) return `assets/${match[2]}/${match[1]}/${match[3]}`;
+	const namespaced = /^([a-z0-9_.-]+):(.+)$/.exec(path);
+	return namespaced ? `assets/${namespaced[1]}/${namespaced[2]}` : `assets/minecraft/${path}`;
 }
 
 export class AssetLoader {
@@ -300,6 +302,21 @@ export class AssetLoader {
 			console.warn(`Resource not found: ${path}`);
 		}
 		return undefined;
+	}
+
+	/** Read every definition at a path, from highest to lowest pack priority. */
+	public async getResourceStrings(path: string): Promise<string[]> {
+		const generation = this.resourceGeneration;
+		const filename = resourceZipPath(path);
+		const files = this.getOrderedPacks().flatMap(({ zip }) => {
+			const file = zip.file(filename);
+			return file ? [file] : [];
+		});
+		const reads = await Promise.allSettled(files.map((file) => file.async("string")));
+		if (generation !== this.resourceGeneration && !this.disposed) {
+			return this.getResourceStrings(path);
+		}
+		return reads.flatMap((read) => (read.status === "fulfilled" ? [read.value] : []));
 	}
 
 	/**

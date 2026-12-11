@@ -37,6 +37,7 @@ export declare class SchematicObject extends EventEmitter {
     private hasBuiltMeshes;
     private visibilityBuildPending;
     private disposed;
+    private batchedCompletionTimers?;
     get hasAnimatedSurfaces(): boolean;
     hasSurfacesInView(frustum: THREE.Frustum): boolean;
     hasParticlesInView(frustum: THREE.Frustum): boolean;

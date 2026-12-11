@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { AssetLoader } from "./AssetLoader";
 import { Cubane } from "./Cubane";
 import { SignRenderer } from "./SignRenderer";
 
 const canvases = new WeakMap<object, ImageData>();
+const fillText =
+	vi.fn<(text: string, x: number, y: number, color: string, direction: string) => void>();
+const strokeText = vi.fn();
+const rect = vi.fn();
 beforeEach(() => {
+	fillText.mockClear();
+	strokeText.mockClear();
+	rect.mockClear();
 	vi.stubGlobal(
 		"ImageData",
 		class {
@@ -19,9 +27,30 @@ beforeEach(() => {
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext")
 		.mockClear()
 		.mockImplementation(function (this: HTMLCanvasElement) {
-			return {
+			const context = {
 				putImageData: (pixels: ImageData) => canvases.set(this, pixels),
-			} as unknown as CanvasRenderingContext2D;
+				measureText: (text: string) => ({
+					width: [...text].length * 6,
+					actualBoundingBoxLeft: 0,
+					actualBoundingBoxRight: [...text].length * 6,
+					actualBoundingBoxAscent: 7,
+					actualBoundingBoxDescent: 2,
+				}),
+				fillText(text: string, x: number, y: number) {
+					fillText(text, x, y, context.fillStyle, context.direction);
+				},
+				fillStyle: "",
+				direction: "",
+				strokeText,
+				rect,
+				save: vi.fn(),
+				beginPath: vi.fn(),
+				clip: vi.fn(),
+				translate: vi.fn(),
+				scale: vi.fn(),
+				restore: vi.fn(),
+			};
+			return context as unknown as CanvasRenderingContext2D;
 		} as unknown as HTMLCanvasElement["getContext"]);
 });
 afterEach(() => {
@@ -49,7 +78,9 @@ function fixture(modern = false) {
 	const assets = new AssetLoader(false);
 	const state = { red: 50, modern };
 	const read = vi.spyOn(assets, "getTexturePixels").mockImplementation(async (path) => {
-		if (path === "font/ascii") return pixels(state.red, 128, 128);
+		if (path === "font/ascii") {
+			return new ImageData(new Uint8ClampedArray(128 * 128 * 4).fill(255), 128, 128);
+		}
 		if (path.startsWith("entity/") && state.modern) return null;
 		return pixels(state.red, path.startsWith("block/") ? 32 : 64, 32);
 	});
@@ -155,8 +186,245 @@ describe("sign pack invalidation", () => {
 		expect(signs).toMatchObject({
 			basePixelCache: new Map(),
 			textureCache: new Map(),
-			fontData: null,
-			fontPromise: null,
 		});
+	});
+});
+
+function ink(texture: THREE.Texture, color: number[]): [number, number][] {
+	const { data, width } = canvases.get(texture.image as HTMLCanvasElement)!;
+	const result: [number, number][] = [];
+	for (let i = 0; i < data.length; i += 4) {
+		if (color.every((channel, j) => data[i + j] === channel)) {
+			result.push([(i / 4) % width, Math.floor(i / 4 / width)]);
+		}
+	}
+	return result;
+}
+
+describe("sign text rendering", () => {
+	const chinese = "发射器填充1个骨粉";
+	const english = ["fill one bone meal", "in the dispenser"];
+	const front = (messages: unknown[]) => ({ front_text: { messages } });
+
+	it.each([false, true])("renders Unicode and bitmap rows with modern=%s", async (modern) => {
+		const { signs } = fixture(modern);
+		const texture = map(
+			await signs.buildSignMesh("oak_sign", { rotation: "0" }, front([chinese, ...english, ""]))
+		);
+		expect(fillText.mock.calls).toEqual([[chinese, 0, 0, "rgb(0,0,0)", "ltr"]]);
+		const bitmapInk = ink(texture, [0, 0, 0]);
+		expect(bitmapInk.length).toBeGreaterThan(0);
+		expect([...new Set(bitmapInk.map(([, y]) => Math.floor((y - 16) / 24)))]).toEqual([1, 2]);
+		signs.dispose();
+	});
+
+	it.each([
+		["Japanese", "日本語かなカナ"],
+		["Korean", "안녕하세요"],
+		["Cyrillic", "Привет"],
+		["Greek", "γειά"],
+		["Devanagari", "नमस्ते"],
+		["accents", "café e\u0301"],
+		["supplementary characters", "𠮷 👩🏽‍🔧"],
+	])("passes %s through browser shaping unchanged", async (_, text) => {
+		const { signs } = fixture();
+		await signs.buildSignMesh("oak_sign", {}, front([text]));
+		expect(fillText.mock.calls).toEqual([[text, 0, 0, "rgb(0,0,0)", "ltr"]]);
+		signs.dispose();
+	});
+
+	it.each(["مرحبا 12", "שלום 12"])("sets the base direction for %s", async (text) => {
+		const { signs } = fixture();
+		await signs.buildSignMesh("oak_sign", {}, front([text]));
+		expect(fillText.mock.calls).toEqual([[text, 0, 0, "rgb(0,0,0)", "rtl"]]);
+		signs.dispose();
+	});
+
+	it("normalizes legacy JSON, modern strings and modern NBT components to the same sign", async () => {
+		const { signs } = fixture();
+		const messages = [chinese, "1", "true", "null"];
+		const build = async (nbt: Record<string, unknown>) =>
+			map(await signs.buildSignMesh("oak_sign", {}, nbt));
+		const literal = await build(front(messages));
+		expect([...new Set(ink(literal, [0, 0, 0]).map(([, y]) => Math.floor((y - 16) / 24)))]).toEqual(
+			[1, 2, 3]
+		);
+		expect(await build(front(messages.map((text) => ({ text }))))).toBe(literal);
+		expect(await build(front(messages.map((text) => JSON.stringify(text))))).toBe(literal);
+		expect(
+			await build(
+				Object.fromEntries(messages.map((text, i) => [`Text${i + 1}`, JSON.stringify({ text })]))
+			)
+		).toBe(literal);
+		expect(fillText).toHaveBeenCalledOnce();
+		signs.dispose();
+	});
+
+	it("preserves empty row positions and ignores entries beyond the four sign rows", async () => {
+		const { signs } = fixture();
+		const texture = map(
+			await signs.buildSignMesh("oak_sign", {}, front(["", { text: "" }, "X", " ", "Y"]))
+		);
+		const visible = ink(texture, [0, 0, 0]);
+		expect(visible.length).toBeGreaterThan(0);
+		expect(visible.every(([, y]) => y >= 32 && y < 44)).toBe(true);
+		const blank = map(await signs.buildSignMesh("oak_sign", {}, front(["", { text: "" }, " "])));
+		expect(ink(blank, [0, 0, 0])).toEqual([]);
+		expect(canvases.get(blank.image as HTMLCanvasElement)!.width).toBe(64);
+		signs.dispose();
+	});
+
+	it.each([
+		["sign", 8, 112, 96],
+		["wall_sign", 112, 8, 96],
+		["hanging_sign", 8, 72, 56],
+		["wall_hanging_sign", 72, 8, 56],
+	])(
+		"routes legacy %s front and back text to separate board faces",
+		async (kind, frontX, backX, regionWidth) => {
+			const { signs } = fixture();
+			const texture = map(
+				await signs.buildSignMesh(
+					`oak_${kind}`,
+					{},
+					{
+						front_text: { messages: ["FRONT"], color: "cyan" },
+						back_text: { messages: ["BACK"], color: "red" },
+					}
+				)
+			);
+			const frontInk = ink(texture, [0, 102, 102]);
+			const backInk = ink(texture, [102, 0, 0]);
+			expect(frontInk.length).toBeGreaterThan(0);
+			expect(backInk.length).toBeGreaterThan(0);
+			expect(frontInk.every(([x]) => x >= frontX && x < frontX + regionWidth)).toBe(true);
+			expect(backInk.every(([x]) => x >= backX && x < backX + regionWidth)).toBe(true);
+			signs.dispose();
+		}
+	);
+
+	it("shapes mixed components and confines Unicode glow to its own row", async () => {
+		const { signs } = fixture();
+		await signs.buildSignMesh(
+			"oak_wall_sign",
+			{ facing: "north" },
+			{
+				front_text: {
+					messages: [{ text: "cafe", extra: ["\u0301 ", { text: "𠮷", color: "#25afed" }] }],
+					has_glowing_text: 1,
+				},
+			}
+		);
+		expect(fillText.mock.calls).toEqual([
+			["cafe\u0301 ", 0, 0, "rgb(0,0,0)", "ltr"],
+			["𠮷", 36, 0, "rgb(37,175,237)", "ltr"],
+		]);
+		expect(strokeText.mock.calls).toEqual([
+			["cafe\u0301 ", 0, 0],
+			["𠮷", 36, 0],
+		]);
+		expect(rect.mock.calls).toEqual([[224, 16, 192, 24]]);
+		signs.dispose();
+	});
+
+	it("clips overflowing bitmap text and its glow without resuming at a later color run", async () => {
+		const { signs } = fixture();
+		const texture = map(
+			await signs.buildSignMesh(
+				"oak_hanging_sign",
+				{},
+				{
+					front_text: {
+						messages: [{ text: "X".repeat(40), extra: [{ text: "!", color: "#ff0000" }] }],
+						has_glowing_text: true,
+					},
+				}
+			)
+		);
+		const black = ink(texture, [0, 0, 0]);
+		const glow = ink(texture, [240, 235, 204]);
+		expect(black.length).toBeGreaterThan(0);
+		expect(glow.length).toBeGreaterThan(0);
+		expect([...black, ...glow].every(([x, y]) => x >= 8 && x < 64 && y >= 56 && y < 66)).toBe(true);
+		expect(ink(texture, [255, 0, 0])).toEqual([]);
+		signs.dispose();
+	});
+
+	it("can render signs even without a bitmap font in the resource pack", async () => {
+		const { signs, read } = fixture();
+		const original = read.getMockImplementation()!;
+		read.mockImplementation((path) =>
+			path === "font/ascii" ? Promise.resolve(null) : original(path)
+		);
+		await signs.buildSignMesh("oak_sign", {}, front(["plain ASCII", chinese]));
+		expect(fillText.mock.calls.map(([text]) => text)).toEqual(["plain ASCII", chinese]);
+		signs.dispose();
+	});
+
+	it("bakes the Redstone Tweaks clock sprite into a mixed vanilla sign line", async () => {
+		const { assets, signs, read } = fixture();
+		await assets.loadResourcePack(new Blob([readFileSync("test/public/pack.zip")]));
+		await assets.loadResourcePack(
+			new Blob([readFileSync("test/public/packs/redstone-tweaks.zip")])
+		);
+		const original = read.getMockImplementation()!;
+		const clock = new ImageData(new Uint8ClampedArray([224, 168, 48, 255]), 1, 1);
+		read.mockImplementation((path) =>
+			path === "font/clock" ? Promise.resolve(clock) : original(path)
+		);
+		const sign = map(
+			await signs.buildSignMesh(
+				"oak_wall_sign",
+				{},
+				front([{ text: "A", extra: [{ text: "\uE102", color: "white" }, "骨"] }])
+			)
+		);
+		expect(read).toHaveBeenCalledWith("font/clock");
+		expect(ink(sign, [224, 168, 48]).length).toBeGreaterThan(0);
+		expect(ink(sign, [0, 0, 0]).length).toBeGreaterThan(0);
+		expect(fillText).not.toHaveBeenCalled();
+		signs.dispose();
+	});
+
+	it("inherits custom font names through text component arrays and extras", async () => {
+		const { assets, read, signs } = fixture();
+		vi.spyOn(assets, "getResourceStrings").mockImplementation(async (path) =>
+			path === "font/example:sign.json"
+				? [
+						JSON.stringify({
+							providers: [
+								{
+									type: "bitmap",
+									file: "example:font/sprites.png",
+									chars: ["\uE001\uE002"],
+									ascent: 7,
+								},
+							],
+						}),
+					]
+				: []
+		);
+		const original = read.getMockImplementation()!;
+		const sprites = new ImageData(
+			new Uint8ClampedArray([70, 120, 200, 255, 200, 120, 70, 255]),
+			2,
+			1
+		);
+		read.mockImplementation((path) =>
+			path === "example:font/sprites" ? Promise.resolve(sprites) : original(path)
+		);
+		const sign = map(
+			await signs.buildSignMesh(
+				"oak_sign",
+				{},
+				front([
+					[{ text: "\uE001", font: "example:sign", color: "white", extra: ["\uE002"] }, "\uE002"],
+				])
+			)
+		);
+		expect(ink(sign, [70, 120, 200]).length).toBeGreaterThan(0);
+		expect(ink(sign, [200, 120, 70]).length).toBeGreaterThan(0);
+		expect(fillText).not.toHaveBeenCalled();
+		signs.dispose();
 	});
 });

@@ -909,10 +909,11 @@ describe("real multi-region schematics", () => {
 		expect(rich).not.toHaveBeenCalled();
 	});
 
-	it("renders signs with a legacy block-entity ID from a litematic", async () => {
+	it("passes Unicode text through a litematic with a legacy sign block-entity ID", async () => {
 		const original = wrapper();
+		const nbt = { Text1: "发射器填充1个骨粉" };
 		original.set_block(0, 0, 0, "minecraft:oak_sign[rotation=3]");
-		original.setBlockEntity(0, 0, 0, "Sign", '{Text1:"legacy sign"}');
+		original.setBlockEntity(0, 0, 0, "Sign", JSON.stringify(nbt));
 		original.set_block_in_region("details", 4, 0, 0, "minecraft:stone");
 		const object = scene().add("legacy sign", roundTrip(original));
 		const getBlockMesh = vi.fn(async () => new THREE.Group());
@@ -921,8 +922,44 @@ describe("real multi-region schematics", () => {
 			object
 		);
 		expect(signs).toHaveLength(1);
-		expect(getBlockMesh).toHaveBeenCalledOnce();
+		expect(getBlockMesh).toHaveBeenCalledExactlyOnceWith(
+			"minecraft:oak_sign[rotation=3]",
+			"plains",
+			false,
+			expect.objectContaining(nbt)
+		);
 	});
+
+	it.each(["litematic", "schem"])(
+		"passes both Unicode sign faces through a %s round trip",
+		async (format) => {
+			const original = wrapper();
+			const nbt = {
+				front_text: {
+					messages: ["发射器填充1个骨粉", "fill one bone meal", "in the dispenser", ""],
+				},
+				back_text: { messages: ["𠮷 👩🏽‍🔧", "مرحبا 12", "café e\u0301", ""] },
+			};
+			const state = "minecraft:cherry_wall_sign[facing=north,waterlogged=false]";
+			original.set_block_from_string(0, 0, 0, state);
+			original.setBlockEntity(0, 0, 0, "minecraft:sign", JSON.stringify(nbt));
+			const loaded = wrapper();
+			loaded.from_data(format === "litematic" ? original.to_litematic() : original.to_schematic());
+			const object = scene().add("multilingual sign", loaded);
+			const getBlockMesh = vi.fn(async () => new THREE.Group());
+			const signs = await WorldMeshBuilder.prototype.buildSignMeshes.call(
+				{ cubane: { getBlockMesh } },
+				object
+			);
+			expect(signs).toHaveLength(1);
+			expect(getBlockMesh).toHaveBeenCalledExactlyOnceWith(
+				state,
+				"plains",
+				false,
+				expect.objectContaining(nbt)
+			);
+		}
+	);
 
 	it("uses the visible sign's entity when a hidden block has NBT at the same position", async () => {
 		const schematic = wrapper();

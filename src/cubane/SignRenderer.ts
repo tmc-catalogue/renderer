@@ -3,6 +3,13 @@ import { AssetLoader } from "./AssetLoader";
 import { ModelResolver } from "./ModelResolver";
 import { BlockMeshBuilder } from "./BlockMeshBuilder";
 import { mergeOwnedStaticModelParts } from "../meshing/StaticModelParts";
+import {
+	DEFAULT_SIGN_FONT,
+	SignFont,
+	type BitmapGlyph,
+	type OutlineGlyph,
+	type SignGlyph,
+} from "./SignFont";
 
 /**
  * Vanilla-accurate sign rendering for cubane.
@@ -17,9 +24,8 @@ import { mergeOwnedStaticModelParts } from "../meshing/StaticModelParts";
  *    1/16-block units, RotX(π) to flip Java's Y-down model into Y-up, 2/3 scale for
  *    regular signs, 1.0 for hanging), rotated about the block centre by the sign's
  *    `rotation` (standing, 16 steps) or `facing` (wall) property.
- *  - Text is baked into a 4× upscaled copy of the sign texture by compositing glyphs
- *    from `font/ascii`, so it shares the board's UVs (no separate overlay quad to
- *    keep aligned, which is what made the old approach drift / vanish).
+ *  - Text is baked into an upscaled copy of the sign texture using the active
+ *    resource packs' font providers and browser fallback.
  *
  * Output geometry is in cubane's block-local [0,1] space (Y-up); the caller places
  * it at the block's integer coordinate, so vertices fill the cell exactly.
@@ -87,22 +93,46 @@ const FACE_DEFS: { dir: Face; corners: [number, number, number, number] }[] = [
 
 const SIGN_TEXTURE_SIZE: [number, number] = [64, 32];
 
+// Minecraft's DyeColor text palette. Component colors use the chat palette below.
+const SIGN_DYES = new Map(
+	Object.entries({
+		white: 0xffffff,
+		orange: 0xff681f,
+		magenta: 0xff00ff,
+		light_blue: 0x9ac0cd,
+		yellow: 0xffff00,
+		lime: 0xbfff00,
+		pink: 0xff69b4,
+		gray: 0x808080,
+		light_gray: 0xd3d3d3,
+		cyan: 0x00ffff,
+		purple: 0xa020f0,
+		blue: 0x0000ff,
+		brown: 0x8b4513,
+		green: 0x00ff00,
+		red: 0xff0000,
+		black: 0x000000,
+	})
+);
+
+type TextStyle = { color: RGB; font: string };
+type TextRun = TextStyle & { text: string };
+type SignText = { lines: TextRun[][]; glowing: boolean };
+type SignRegion = [x: number, y: number, width: number, height: number];
+type RGB = [number, number, number];
+type ResolvedCharacter = { text: string; color: RGB; glyph: SignGlyph | undefined };
+type CanvasText = { text: string; color: RGB; face?: OutlineGlyph };
+
 export class SignRenderer {
-	private fontData: {
-		pixels: Uint8ClampedArray;
-		width: number;
-		height: number;
-		cellW: number;
-		cellH: number;
-		glyphWidths: Uint8Array;
-	} | null = null;
-	private fontPromise: Promise<void> | null = null;
+	private fonts: SignFont;
 	private basePixelCache = new Map<string, ImageData | null>();
 	private textureCache = new Map<string, THREE.Texture>();
 	private cacheGeneration = 0;
 	private disposed = false;
 
-	constructor(private assetLoader: AssetLoader) {}
+	constructor(private assetLoader: AssetLoader) {
+		this.fonts = new SignFont(assetLoader);
+	}
 
 	/** Sign pixels, fonts and baked canvases all depend on the active resource pack. */
 	public clearCache(): void {
@@ -110,8 +140,8 @@ export class SignRenderer {
 		this.textureCache.forEach((texture) => texture.dispose());
 		this.textureCache.clear();
 		this.basePixelCache.clear();
-		this.fontData = null;
-		this.fontPromise = null;
+		this.fonts.dispose();
+		this.fonts = new SignFont(this.assetLoader);
 	}
 
 	public dispose(): void {
@@ -172,8 +202,9 @@ export class SignRenderer {
 		const parts = this.buildParts(info);
 		const geometry = this.buildGeometry(parts, info.facingAngle);
 
-		const { lines, color, glowing } = this.extractSignText(nbtData ?? {});
-		const texture = await this.getSignTexture(info, lines, color, glowing);
+		const front = this.extractSignText(nbtData ?? {}, "front");
+		const back = this.extractSignText(nbtData ?? {}, "back");
+		const texture = await this.getSignTexture(info, front, back);
 		if (!texture) {
 			geometry.dispose();
 			return null;
@@ -208,34 +239,20 @@ export class SignRenderer {
 		const texturePath = `block/${info.wood}_${info.isHanging ? "hanging_sign" : "sign"}`;
 		const base = await this.getBasePixels(texturePath);
 		if (!base || this.disposed) return null;
-		const front = this.extractSignText(nbt);
-		const back = this.extractSignText({ front_text: nbt.back_text ?? nbt.Text?.back_text });
+		const front = this.extractSignText(nbt, "front");
+		const back = this.extractSignText(nbt, "back");
 		const key = JSON.stringify([texturePath, front, back]);
 		let texture = this.textureCache.get(key);
 		if (!texture) {
 			// Regions are expressed in the legacy compositor's 64px coordinate space.
-			const frontRegion: [number, number, number, number] = info.isHanging
-				? [4, 32, 28, 20]
-				: [0, 4, 48, 24];
-			const backRegion: [number, number, number, number] = info.isHanging
-				? [36, 32, 28, 20]
-				: [0, 32, 48, 24];
-			const canvas = await this.compositeSignWithText(
-				base,
-				info,
-				front.lines,
-				front.color,
-				front.glowing,
-				[frontRegion],
-				[{ ...back, regions: [backRegion] }]
-			);
+			const frontRegion: SignRegion = info.isHanging ? [4, 32, 28, 20] : [0, 4, 48, 24];
+			const backRegion: SignRegion = info.isHanging ? [36, 32, 28, 20] : [0, 32, 48, 24];
+			const canvas = await this.compositeSignWithText(base, [
+				{ ...front, region: frontRegion },
+				{ ...back, region: backRegion },
+			]);
 			if (generation !== this.cacheGeneration || this.disposed) return null;
-			texture = new THREE.CanvasTexture(canvas as HTMLCanvasElement);
-			texture.magFilter = THREE.NearestFilter;
-			texture.minFilter = THREE.NearestFilter;
-			texture.generateMipmaps = false;
-			texture.colorSpace = THREE.NoColorSpace;
-			this.textureCache.set(key, texture);
+			texture = this.cacheTexture(key, canvas, true);
 		}
 		const block = { namespace: "minecraft", name: blockName.replace("minecraft:", ""), properties };
 		const resolver = new ModelResolver(this.assetLoader);
@@ -561,85 +578,72 @@ export class SignRenderer {
 
 	// ── Text extraction (modern front_text.messages + legacy Text1-4) ───────────
 
-	private extractSignText(nbtData: Record<string, any>): {
-		lines: string[];
-		color: string;
-		glowing: boolean;
-	} {
-		const lines: string[] = [];
-		let color = "black";
-		let glowing = false;
-
-		const front = nbtData.front_text ?? nbtData.Text?.front_text;
-		if (front?.messages) {
-			color = typeof front.color === "string" ? front.color : "black";
-			glowing = front.has_glowing_text === 1 || front.has_glowing_text === true;
-			for (const msg of front.messages) {
-				lines.push(this.messageToString(msg));
-			}
+	private extractSignText(nbt: Record<string, any>, side: "front" | "back"): SignText {
+		const key = `${side}_text`;
+		const data = nbt[key] ?? nbt.Text?.[key];
+		const legacy = side === "front" ? nbt : undefined;
+		const storedColor = data?.color ?? legacy?.Color;
+		const storedGlow = data?.has_glowing_text ?? legacy?.GlowingText;
+		const glowing = storedGlow === true || storedGlow === 1;
+		const colorName = typeof storedColor === "string" ? storedColor : "black";
+		const dye = SIGN_DYES.get(colorName);
+		const color = dye === undefined ? this.textColorRgb(colorName) : this.unpackRgb(dye);
+		if (dye !== undefined && !glowing) {
+			for (const [i, channel] of color.entries()) color[i] = Math.floor(channel * 0.4);
 		}
-
-		if (lines.length === 0) {
-			for (let i = 1; i <= 4; i++) {
-				const key = `Text${i}`;
-				lines.push(nbtData[key] !== undefined ? this.messageToString(nbtData[key]) : "");
-			}
-		}
-
-		while (lines.length < 4) lines.push("");
-		return { lines: lines.slice(0, 4), color, glowing };
-	}
-
-	/** A raw NBT message → the literal string we hand to `parse_text_component`. */
-	private messageToString(msg: any): string {
-		if (typeof msg === "string") return msg;
-		if (typeof msg === "object" && msg !== null) {
-			try {
-				return JSON.stringify(msg);
-			} catch {
-				return "";
-			}
-		}
-		return String(msg ?? "");
+		const lines = Array.from({ length: 4 }, (_, i) =>
+			this.parseTextComponent(
+				Array.isArray(data?.messages) ? data.messages[i] : legacy?.[`Text${i + 1}`],
+				color
+			)
+		);
+		return { lines, glowing };
 	}
 
 	// ── Texture (base + baked text) ─────────────────────────────────────────────
 
 	private async getSignTexture(
 		info: SignInfo,
-		lines: string[],
-		color: string,
-		glowing: boolean
+		front: SignText,
+		back: SignText
 	): Promise<THREE.Texture | null> {
 		if (this.disposed) return null;
 		const generation = this.cacheGeneration;
-		const hasText = lines.some((l) => l.trim() !== "");
-		const cacheKey = `${info.texturePath}|${info.isHanging}|${info.isWall}|${color}|${glowing}|${hasText ? lines.join(" ") : ""}`;
+		const cacheKey = JSON.stringify([info.texturePath, info.isWall, front, back]);
 		const cached = this.textureCache.get(cacheKey);
 		if (cached) return cached;
 
 		const base = await this.getBasePixels(info.texturePath);
 		if (!base || this.disposed) return null;
 
-		let canvas: HTMLCanvasElement | OffscreenCanvas;
-		if (!hasText) {
-			canvas = this.imageDataToCanvas(base);
-		} else {
-			canvas = await this.compositeSignWithText(base, info, lines, color, glowing);
-		}
+		const first: SignRegion = info.isHanging ? [2, 14, 14, 10] : [2, 2, 24, 12];
+		const second: SignRegion = info.isHanging ? [18, 14, 14, 10] : [28, 2, 24, 12];
+		// The wall model's outward face is opposite the standing model's default front.
+		const canvas = await this.compositeSignWithText(base, [
+			{ ...front, region: info.isWall ? second : first },
+			{ ...back, region: info.isWall ? first : second },
+		]);
 
 		if (generation !== this.cacheGeneration || this.disposed) return null;
+		return this.cacheTexture(cacheKey, canvas, false);
+	}
+
+	private cacheTexture(
+		key: string,
+		canvas: HTMLCanvasElement | OffscreenCanvas,
+		flipY: boolean
+	): THREE.Texture {
+		const cached = this.textureCache.get(key);
+		if (cached) return cached;
 		const texture = new THREE.CanvasTexture(canvas as HTMLCanvasElement);
-		texture.flipY = false; // canvas top-left origin matches our top-left UVs
+		texture.flipY = flipY;
 		texture.magFilter = THREE.NearestFilter;
 		texture.minFilter = THREE.NearestFilter;
 		texture.generateMipmaps = false;
 		// Match cubane's block textures: no sRGB decode on sample (gamma is applied in
 		// post-processing). SRGBColorSpace here would render signs darker than blocks.
 		texture.colorSpace = THREE.NoColorSpace;
-		texture.needsUpdate = true;
-
-		this.textureCache.set(cacheKey, texture);
+		this.textureCache.set(key, texture);
 		return texture;
 	}
 
@@ -672,309 +676,455 @@ export class SignRenderer {
 
 	// ── Text compositing (port of sign_text.rs) ─────────────────────────────────
 
-	private async ensureFont(): Promise<void> {
-		if (this.disposed) return;
-		if (this.fontData) return;
-		if (!this.fontPromise) {
-			const generation = this.cacheGeneration;
-			this.fontPromise = (async () => {
-				const tex = await this.assetLoader.getTexturePixels("font/ascii");
-				if (!tex || this.disposed || generation !== this.cacheGeneration) return;
-				const width = tex.width;
-				const height = tex.height;
-				const cellW = Math.floor(width / 16);
-				const cellH = Math.floor(height / 16);
-				const px = tex.data;
-				const glyphWidths = new Uint8Array(256);
-				for (let ch = 0; ch < 256; ch++) {
-					const col = ch % 16;
-					const row = Math.floor(ch / 16);
-					const cx = col * cellW;
-					const cy = row * cellH;
-					let maxX = 0;
-					let has = false;
-					for (let py = 0; py < cellH; py++) {
-						for (let pxx = 0; pxx < cellW; pxx++) {
-							const idx = ((cy + py) * width + (cx + pxx)) * 4;
-							if (idx + 3 < px.length && px[idx + 3] > 0) {
-								maxX = Math.max(maxX, pxx + 1);
-								has = true;
-							}
-						}
-					}
-					glyphWidths[ch] = has ? Math.min(maxX + 1, cellW) : Math.floor(cellW / 2);
-				}
-				this.fontData = { pixels: px, width, height, cellW, cellH, glyphWidths };
-			})();
-		}
-		await this.fontPromise;
+	private async resolveLine(line: TextRun[], fonts: SignFont) {
+		const characters = await Promise.all(
+			line.flatMap(({ text, color, font }) =>
+				[...text].map(
+					async (char): Promise<ResolvedCharacter> => ({
+						text: char,
+						color,
+						glyph: await fonts.getGlyph(font, char.codePointAt(0)!),
+					})
+				)
+			)
+		);
+		const plain = line.every(({ font }) => font === DEFAULT_SIGN_FONT || font === "default");
+		const missing = characters.some(({ glyph }) => !glyph);
+		const implicit = characters.every(
+			({ glyph }) => !glyph || glyph.kind === "space" || (glyph.kind === "bitmap" && glyph.implicit)
+		);
+		// The browser shapes ordinary Arabic and Hebrew phrases. Keep Minecraft's
+		// glyphs for scripts and symbols outside those basic blocks in mixed lines.
+		const rtl = characters.some(({ text }) => /[\u0590-\u06ff]/u.test(text));
+		const vanillaRtl =
+			rtl &&
+			characters.every(
+				({ text, glyph }) =>
+					/[\p{ASCII}\u0590-\u06ff]/u.test(text) &&
+					(!glyph || glyph.kind === "space" || (glyph.kind === "bitmap" && glyph.vanilla))
+			);
+		return { line, characters, browserLine: plain && ((implicit && missing) || vanillaRtl) };
 	}
 
 	private async compositeSignWithText(
 		base: ImageData,
-		info: SignInfo,
-		lines: string[],
-		color: string,
-		glowing: boolean,
-		customRegions?: [number, number, number, number][],
-		additionalText: {
-			lines: string[];
-			color: string;
-			glowing: boolean;
-			regions: [number, number, number, number][];
-		}[] = []
+		sides: (SignText & { region: SignRegion })[]
 	): Promise<HTMLCanvasElement | OffscreenCanvas> {
-		await this.ensureFont();
-		const scale = 4;
+		if (!sides.some(({ lines }) => lines.some((line) => line.length > 0))) {
+			return this.imageDataToCanvas(base);
+		}
+
+		const fonts = this.fonts;
+		const textSides = await Promise.all(
+			sides.map(async ({ lines, ...side }) => ({
+				...side,
+				lines: await Promise.all(lines.map((line) => this.resolveLine(line, fonts))),
+			}))
+		);
+		const needsDetail = textSides.some(({ lines }) =>
+			lines.some(({ characters }) =>
+				characters.some(
+					({ text, glyph }) =>
+						text.codePointAt(0)! > 126 ||
+						glyph?.kind === "outline" ||
+						!glyph ||
+						(glyph.kind === "bitmap" && !glyph.vanilla && !glyph.implicit)
+				)
+			)
+		);
+		const scale = needsDetail ? 4 * Math.ceil(64 / base.height) : 4;
 		const outW = base.width * scale;
 		const outH = base.height * scale;
 		const out = new Uint8ClampedArray(outW * outH * 4);
 
-		// Nearest-neighbour upscale of the base texture.
 		for (let y = 0; y < outH; y++) {
 			const srcY = Math.floor(y / scale);
 			for (let x = 0; x < outW; x++) {
 				const srcX = Math.floor(x / scale);
 				const s = (srcY * base.width + srcX) * 4;
-				const dpx = (y * outW + x) * 4;
-				out[dpx] = base.data[s];
-				out[dpx + 1] = base.data[s + 1];
-				out[dpx + 2] = base.data[s + 2];
-				out[dpx + 3] = base.data[s + 3];
+				const d = (y * outW + x) * 4;
+				out[d] = base.data[s];
+				out[d + 1] = base.data[s + 1];
+				out[d + 2] = base.data[s + 2];
+				out[d + 3] = base.data[s + 3];
 			}
 		}
 
-		const font = this.fontData;
-		if (font) {
-			// Text regions (x,y,w,h) in base-texture pixels — board front (± back).
-			const regions: [number, number, number, number][] =
-				customRegions ??
-				(info.isHanging
-					? [
-							[2, 14, 14, 10],
-							[18, 14, 14, 10],
-						]
-					: info.isWall
-						? [
-								[2, 2, 24, 12],
-								[28, 2, 24, 12],
-							]
-						: [[2, 2, 24, 12]]);
+		const canvas = this.makeCanvas(outW, outH);
+		const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
+		const drawCanvasText: (() => void)[] = [];
+		const px = outW / SIGN_TEXTURE_SIZE[0];
 
-			const textSides = [{ lines, color, glowing, regions }, ...additionalText];
-			for (const { lines, color, glowing, regions: sideRegions } of textSides) {
-				const nonEmpty = Math.max(
-					1,
-					lines.slice(0, 4).filter((l) => l !== "" && l.trim() !== "").length
-				);
-
-				// Regions use a virtual 64px-wide layout, including modern square sprites.
-				// `px` rescales both axes to the actual texture size before the canvas upscale,
-				// so the text lands inside the model's corresponding board UV rectangle.
-				const px = base.width / SIGN_TEXTURE_SIZE[0];
-
-				for (const [rx, ry, rw, rh] of sideRegions) {
-					const textX0 = Math.round(rx * px * scale);
-					const textY0 = Math.round(ry * px * scale);
-					const textW = Math.round(rw * px * scale);
-					const textH = Math.round(rh * px * scale);
-					const lineHeight = Math.floor(textH / 4);
-					const glyphScale = Math.max(
-						1,
-						Math.floor(Math.min(lineHeight, Math.floor((font.cellH * scale) / 2)) / font.cellH)
-					);
-					const vOffset = Math.floor((Math.max(0, 4 - nonEmpty) * lineHeight) / 2);
-
-					let visibleIdx = 0;
-					for (const line of lines.slice(0, 4)) {
-						if (line === "" || line.trim() === "") continue;
-						const yStart = textY0 + vOffset + visibleIdx * lineHeight;
-						visibleIdx++;
-
-						const segments = this.parseTextComponent(line, color);
-						if (segments.length === 0) continue;
-
-						const totalWidth = this.segmentsWidth(segments, font, glyphScale);
-						const xOffset =
-							totalWidth < textW ? textX0 + Math.floor((textW - totalWidth) / 2) : textX0;
-
-						this.renderSegments(
-							out,
-							outW,
-							font,
-							glyphScale,
-							segments,
-							xOffset,
-							yStart,
-							textX0 + textW,
-							glowing
-						);
-					}
+		for (const {
+			lines,
+			glowing,
+			region: [rx, ry, rw, rh],
+		} of textSides) {
+			const left = Math.round(rx * px);
+			const right = Math.min(outW, Math.round((rx + rw) * px));
+			const top = Math.round(ry * px);
+			const bottom = Math.min(outH, Math.round((ry + rh) * px));
+			for (const [i, { line, characters, browserLine }] of lines.entries()) {
+				if (line.length === 0) continue;
+				const y = top + Math.round(((bottom - top) * i) / 4);
+				const nextY = top + Math.round(((bottom - top) * (i + 1)) / 4);
+				const row: SignRegion = [left, y, right - left, nextY - y];
+				if (row[2] <= 0 || row[3] <= 0) continue;
+				if (browserLine) {
+					drawCanvasText.push(() => this.renderNativeLine(ctx, line, row, glowing));
+				} else {
+					this.layoutGlyphLine(ctx, out, outW, characters, row, glowing, scale / 4, drawCanvasText);
 				}
 			}
 		}
-		const canvas = this.makeCanvas(outW, outH);
-		const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
 		ctx.putImageData(new ImageData(out, outW, outH), 0, 0);
+		for (const draw of drawCanvasText) draw();
 		return canvas;
 	}
 
-	private renderSegments(
+	private layoutGlyphLine(
+		ctx: CanvasRenderingContext2D,
 		pixels: Uint8ClampedArray,
-		bufW: number,
-		font: NonNullable<typeof this.fontData>,
-		glyphScale: number,
-		segments: { text: string; color: string }[],
-		xStart: number,
-		yStart: number,
-		xMax: number,
-		glowing: boolean
+		stride: number,
+		characters: ResolvedCharacter[],
+		row: SignRegion,
+		glowing: boolean,
+		pixelSize: number,
+		drawCanvasText: (() => void)[]
 	): void {
-		let cursorX = xStart;
-		for (const seg of segments) {
-			const rgb = this.textColorRgb(seg.color);
-			const bytes = this.toBytes(seg.text);
-
-			if (glowing) {
-				const outline = [
-					Math.floor(rgb[0] * 0.25),
-					Math.floor(rgb[1] * 0.25),
-					Math.floor(rgb[2] * 0.25),
-				] as [number, number, number];
-				const offsets: [number, number][] = [
-					[-1, 0],
-					[1, 0],
-					[0, -1],
-					[0, 1],
-					[-1, -1],
-					[-1, 1],
-					[1, -1],
-					[1, 1],
-				];
-				let outlineCursor = cursorX;
-				for (const ch of bytes) {
-					const glyphW = font.glyphWidths[ch] * glyphScale;
-					if (outlineCursor + glyphW > xMax) break;
-					for (const [dx, dy] of offsets) {
-						const oxp = outlineCursor + dx;
-						const oyp = yStart + dy;
-						if (oxp >= 0 && oyp >= 0) {
-							this.blitGlyph(pixels, bufW, font, glyphScale, ch, outline, oxp, oyp, xMax);
-						}
-					}
-					outlineCursor += glyphW;
+		const [left, top, width, height] = row;
+		const pieces: ({ glyph: BitmapGlyph; color: RGB } | { space: number } | CanvasText)[] = [];
+		for (const { text, color, glyph } of characters) {
+			if (glyph?.kind === "bitmap") pieces.push({ glyph, color });
+			else if (glyph?.kind === "space") pieces.push({ space: glyph.advance });
+			else {
+				const previous = pieces[pieces.length - 1];
+				if (
+					previous &&
+					"text" in previous &&
+					previous.color === color &&
+					previous.face?.family === glyph?.family &&
+					previous.face?.size === glyph?.size &&
+					previous.face?.shiftX === glyph?.shiftX &&
+					previous.face?.shiftY === glyph?.shiftY
+				) {
+					previous.text += text;
+				} else {
+					pieces.push({ text, color, face: glyph });
 				}
 			}
+		}
 
-			for (const ch of bytes) {
-				const glyphW = font.glyphWidths[ch] * glyphScale;
-				if (cursorX + glyphW > xMax) break;
-				this.blitGlyph(pixels, bufW, font, glyphScale, ch, rgb, cursorX, yStart, xMax);
-				cursorX += glyphW;
+		let cursor = 0;
+		let minX = 0;
+		let maxX = 0;
+		let above = 7;
+		let below = 1;
+		const positioned = pieces.flatMap((piece) => {
+			if ("space" in piece) {
+				cursor += piece.space;
+				return [];
+			}
+			const x = cursor;
+			if ("glyph" in piece) {
+				const glyph = piece.glyph;
+				above = Math.max(above, glyph.ascent);
+				below = Math.max(below, glyph.height * glyph.scale - glyph.ascent);
+				minX = Math.min(minX, x);
+				maxX = Math.max(maxX, x + glyph.width * glyph.scale);
+				cursor += glyph.advance;
+			} else {
+				const { face } = piece;
+				// Measure at higher precision than the logical Minecraft pixel size.
+				ctx.font = this.canvasFont(face, 4);
+				ctx.textAlign = "left";
+				ctx.textBaseline = "alphabetic";
+				const metrics = ctx.measureText(piece.text);
+				const shiftX = face?.shiftX ?? 0;
+				const shiftY = face?.shiftY ?? 0;
+				minX = Math.min(minX, x + shiftX - metrics.actualBoundingBoxLeft / 4);
+				maxX = Math.max(maxX, x + shiftX + metrics.actualBoundingBoxRight / 4);
+				above = Math.max(above, metrics.actualBoundingBoxAscent / 4 - shiftY);
+				below = Math.max(below, metrics.actualBoundingBoxDescent / 4 + shiftY);
+				cursor += metrics.width / 4;
+			}
+			return [{ piece, x, end: cursor }];
+		});
+		maxX = Math.max(maxX, cursor);
+		const resolution = height / (8 * pixelSize);
+		const scaleY = Math.min(
+			Math.min(2, Math.floor(resolution) || resolution) * pixelSize,
+			height / (above + below)
+		);
+		const fitWidth = characters.some(
+			({ glyph, text }) =>
+				text.codePointAt(0)! > 126 ||
+				!glyph ||
+				glyph.kind === "outline" ||
+				(glyph.kind === "bitmap" && !glyph.implicit && !glyph.vanilla)
+		);
+		const scaleX = fitWidth ? Math.min(scaleY, width / Math.max(1, maxX - minX)) : scaleY;
+		const x0 = left + Math.max(0, (width - (maxX - minX) * scaleX) / 2) - minX * scaleX;
+		const baseline = top + (height + (above - below) * scaleY) / 2;
+
+		const visible = [];
+		for (const position of positioned) {
+			if (!fitWidth && x0 + position.end * scaleX > left + width) break;
+			visible.push(position);
+		}
+		for (const outline of glowing ? [true, false] : [false]) {
+			for (const { piece, x } of visible) {
+				if ("glyph" in piece) {
+					const { glyph, color } = piece;
+					const offsetX = x0 + x * scaleX;
+					const offsetY = baseline - glyph.ascent * scaleY;
+					if (outline) {
+						const rgb = this.outlineColor(color);
+						for (let dy = -1; dy <= 1; dy++) {
+							for (let dx = -1; dx <= 1; dx++) {
+								this.blitGlyph(
+									pixels,
+									stride,
+									glyph,
+									row,
+									offsetX + dx * pixelSize,
+									offsetY + dy * pixelSize,
+									scaleX,
+									scaleY,
+									rgb,
+									true
+								);
+							}
+						}
+					} else {
+						this.blitGlyph(
+							pixels,
+							stride,
+							glyph,
+							row,
+							offsetX,
+							offsetY,
+							scaleX,
+							scaleY,
+							color,
+							false
+						);
+					}
+				} else {
+					const penX = x0 + (x + (piece.face?.shiftX ?? 0)) * scaleX;
+					const penY = baseline + (piece.face?.shiftY ?? 0) * scaleY;
+					drawCanvasText.push(() =>
+						this.drawFontSpan(ctx, piece, row, penX, penY, scaleX, scaleY, outline)
+					);
+				}
 			}
 		}
 	}
 
 	private blitGlyph(
 		pixels: Uint8ClampedArray,
-		bufW: number,
-		font: NonNullable<typeof this.fontData>,
-		glyphScale: number,
-		ch: number,
-		rgb: [number, number, number],
-		dstX: number,
-		dstY: number,
-		xMax: number
+		stride: number,
+		glyph: BitmapGlyph,
+		[left, top, width, height]: SignRegion,
+		x0: number,
+		y0: number,
+		scaleX: number,
+		scaleY: number,
+		color: RGB,
+		outline: boolean
 	): void {
-		const scaledH = font.cellH * glyphScale;
-		const glyphW = font.glyphWidths[ch] * glyphScale;
-		const col = ch % 16;
-		const row = Math.floor(ch / 16);
-		const gx = col * font.cellW;
-		const gy = row * font.cellH;
+		const dx = glyph.scale * scaleX;
+		const dy = glyph.scale * scaleY;
+		const xEnd = Math.min(Math.ceil(x0 + glyph.width * dx), left + width);
+		const yEnd = Math.min(Math.ceil(y0 + glyph.height * dy), top + height);
+		for (let y = Math.max(Math.ceil(y0), top); y < yEnd; y++) {
+			const srcY = glyph.y + Math.floor((y - y0) / dy);
+			for (let x = Math.max(Math.ceil(x0), left); x < xEnd; x++) {
+				const srcX = glyph.x + Math.floor((x - x0) / dx);
+				const src = (srcY * glyph.image.width + srcX) * 4;
+				const alpha = glyph.image.data[src + 3];
+				if (!alpha) continue;
 
-		for (let py = 0; py < scaledH; py++) {
-			const srcY = Math.floor(py / glyphScale);
-			for (let px = 0; px < glyphW; px++) {
-				const srcX = Math.floor(px / glyphScale);
-				const fontIdx = ((gy + srcY) * font.width + (gx + srcX)) * 4;
-				if (fontIdx + 3 >= font.pixels.length) continue;
-				const alpha = font.pixels[fontIdx + 3];
-				if (alpha === 0) continue;
-
-				const pxX = dstX + px;
-				const pxY = dstY + py;
-				if (pxX >= xMax) break;
-				const dstIdx = (pxY * bufW + pxX) * 4;
-				if (dstIdx + 3 >= pixels.length) continue;
-
+				const dst = (y * stride + x) * 4;
 				const a = alpha / 255;
-				const inv = 1 - a;
-				pixels[dstIdx] = rgb[0] * a + pixels[dstIdx] * inv;
-				pixels[dstIdx + 1] = rgb[1] * a + pixels[dstIdx + 1] * inv;
-				pixels[dstIdx + 2] = rgb[2] * a + pixels[dstIdx + 2] * inv;
-				pixels[dstIdx + 3] = Math.max(alpha, pixels[dstIdx + 3]);
+				for (let i = 0; i < 3; i++) {
+					const ink = outline ? color[i] : (color[i] * glyph.image.data[src + i]) / 255;
+					pixels[dst + i] = ink * a + pixels[dst + i] * (1 - a);
+				}
+				pixels[dst + 3] = Math.max(alpha, pixels[dst + 3]);
 			}
 		}
 	}
 
-	private segmentsWidth(
-		segments: { text: string; color: string }[],
-		font: NonNullable<typeof this.fontData>,
-		glyphScale: number
-	): number {
-		let total = 0;
-		for (const seg of segments) {
-			for (const ch of this.toBytes(seg.text)) {
-				total += font.glyphWidths[ch] * glyphScale;
-			}
-		}
-		return total;
+	private canvasFont(face: OutlineGlyph | undefined, scale: number): string {
+		return `${(face?.size ?? 8) * scale}px ${face ? `"${face.family}"` : "sans-serif"}`;
 	}
 
-	/** Latin-1 bytes (the ascii font sheet is indexed 0-255). */
-	private toBytes(s: string): number[] {
-		const out: number[] = [];
-		for (let i = 0; i < s.length; i++) out.push(s.charCodeAt(i) & 0xff);
-		return out;
-	}
-
-	// ── Text component parsing (port of parse_text_component) ────────────────────
-
-	private parseTextComponent(
-		input: string,
-		defaultColor: string
-	): { text: string; color: string }[] {
-		const trimmed = input.trim();
-		if (trimmed === "") return [];
-		try {
-			const value = JSON.parse(trimmed);
-			const segments: { text: string; color: string }[] = [];
-			this.parseJsonValue(value, defaultColor, segments);
-			return segments;
-		} catch {
-			return [{ text: input, color: defaultColor }];
-		}
-	}
-
-	private parseJsonValue(
-		value: any,
-		parentColor: string,
-		segments: { text: string; color: string }[]
+	private drawFontSpan(
+		ctx: CanvasRenderingContext2D,
+		{ text, color, face }: CanvasText,
+		row: SignRegion,
+		x: number,
+		y: number,
+		scaleX: number,
+		scaleY: number,
+		outline: boolean
 	): void {
-		if (typeof value === "string") {
-			if (value !== "") segments.push({ text: value, color: parentColor });
-		} else if (Array.isArray(value)) {
-			for (const item of value) this.parseJsonValue(item, parentColor, segments);
-		} else if (value && typeof value === "object") {
-			const color = typeof value.color === "string" ? value.color : parentColor;
-			if (typeof value.text === "string" && value.text !== "") {
-				segments.push({ text: value.text, color });
-			}
-			if (Array.isArray(value.extra)) {
-				for (const item of value.extra) this.parseJsonValue(item, color, segments);
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(...row);
+		ctx.clip();
+		ctx.translate(x, y);
+		ctx.scale(scaleX / scaleY, 1);
+		ctx.font = this.canvasFont(face, scaleY);
+		ctx.textAlign = "left";
+		ctx.textBaseline = "alphabetic";
+		ctx.direction = "ltr";
+		if (outline) {
+			ctx.lineJoin = "round";
+			ctx.lineWidth = 2;
+			ctx.strokeStyle = `rgb(${this.outlineColor(color).join(",")})`;
+			ctx.strokeText(text, 0, 0);
+		} else {
+			ctx.fillStyle = `rgb(${color.join(",")})`;
+			ctx.fillText(text, 0, 0);
+		}
+		ctx.restore();
+	}
+
+	private renderNativeLine(
+		ctx: CanvasRenderingContext2D,
+		line: TextRun[],
+		[left, top, width, height]: SignRegion,
+		glowing: boolean
+	): void {
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(left, top, width, height);
+		ctx.clip();
+		ctx.font = `${Math.max(1, Math.floor(height * 0.85))}px sans-serif`;
+		ctx.textAlign = "left";
+		ctx.textBaseline = "alphabetic";
+
+		const firstLetter =
+			line
+				.map(({ text }) => text)
+				.join("")
+				.match(/\p{Letter}/u)?.[0] ?? "";
+		const rtl = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}]/u.test(
+			firstLetter
+		);
+		ctx.direction = rtl ? "rtl" : "ltr";
+		const runs = (rtl ? [...line].reverse() : line).map(({ text, color: rgb }) => ({
+			text,
+			rgb,
+			metrics: ctx.measureText(text),
+		}));
+
+		let advance = 0;
+		let minX = 0;
+		let maxX = 0;
+		let ascent = 0;
+		let descent = 0;
+		for (const { metrics } of runs) {
+			minX = Math.min(minX, advance - metrics.actualBoundingBoxLeft);
+			maxX = Math.max(maxX, advance + metrics.actualBoundingBoxRight);
+			advance += metrics.width;
+			ascent = Math.max(ascent, metrics.actualBoundingBoxAscent);
+			descent = Math.max(descent, metrics.actualBoundingBoxDescent);
+		}
+		maxX = Math.max(advance, maxX);
+		const padding = glowing ? 2 : 1;
+		const scaleX = Math.min(1, Math.max(1, width - 2 * padding) / (maxX - minX));
+		const scaleY = Math.min(1, Math.max(1, height - 2 * padding) / (ascent + descent));
+		ctx.translate(
+			left + (width - (maxX + minX) * scaleX) / 2,
+			top + (height + (ascent - descent) * scaleY) / 2
+		);
+		ctx.scale(scaleX, scaleY);
+		if (glowing) {
+			ctx.lineJoin = "round";
+			ctx.lineWidth = 2;
+			let x = 0;
+			for (const { text, rgb, metrics } of runs) {
+				ctx.strokeStyle = `rgb(${this.outlineColor(rgb).join(",")})`;
+				ctx.strokeText(text, x, 0);
+				x += metrics.width;
 			}
 		}
+		let x = 0;
+		for (const { text, rgb, metrics } of runs) {
+			ctx.fillStyle = `rgb(${rgb.join(",")})`;
+			ctx.fillText(text, x, 0);
+			x += metrics.width;
+		}
+		ctx.restore();
+	}
+
+	private outlineColor(rgb: RGB): RGB {
+		if (rgb.every((value) => value === 0)) return [240, 235, 204];
+		return [Math.floor(rgb[0] * 0.4), Math.floor(rgb[1] * 0.4), Math.floor(rgb[2] * 0.4)];
+	}
+
+	// ── Text component parsing ──────────────────────────────────────────────────
+
+	private parseTextComponent(message: unknown, color: RGB): TextRun[] {
+		let value = message;
+		// Legacy text components are often JSON strings. Plain modern strings such
+		// as "1" and "true" are literal text, even though they are also valid JSON.
+		if (typeof message === "string" && /^\s*["{[]/.test(message)) {
+			try {
+				value = JSON.parse(message);
+			} catch {
+				// The opening character can also be part of a literal message.
+			}
+		}
+		const runs: TextRun[] = [];
+		this.parseJsonValue(value, { color, font: DEFAULT_SIGN_FONT }, runs);
+		return runs.some(({ text }) => text.trim() !== "") ? runs : [];
+	}
+
+	private parseJsonValue(value: unknown, style: TextStyle, runs: TextRun[]): TextStyle {
+		if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+			const text = String(value);
+			if (text === "") return style;
+			const previous = runs[runs.length - 1];
+			if (
+				previous?.font === style.font &&
+				previous.color.every((channel, i) => channel === style.color[i])
+			) {
+				previous.text += text;
+			} else {
+				runs.push({ text, ...style });
+			}
+		} else if (Array.isArray(value)) {
+			const [root, ...siblings] = value;
+			const inherited = this.parseJsonValue(root, style, runs);
+			for (const sibling of siblings) this.parseJsonValue(sibling, inherited, runs);
+			return inherited;
+		} else if (value && typeof value === "object") {
+			const component = value as {
+				text?: unknown;
+				color?: unknown;
+				font?: unknown;
+				extra?: unknown;
+			};
+			const inherited = {
+				color:
+					typeof component.color === "string" ? this.textColorRgb(component.color) : style.color,
+				font: typeof component.font === "string" ? component.font : style.font,
+			};
+			this.parseJsonValue(component.text, inherited, runs);
+			if (Array.isArray(component.extra)) {
+				for (const child of component.extra) this.parseJsonValue(child, inherited, runs);
+			}
+			return inherited;
+		}
+		return style;
+	}
+
+	private unpackRgb(color: number): RGB {
+		return [(color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff];
 	}
 
 	private textColorRgb(color: string): [number, number, number] {
@@ -1014,11 +1164,7 @@ export class SignRenderer {
 			default: {
 				// Support #rrggbb hex colors.
 				const m = /^#?([0-9a-fA-F]{6})$/.exec(color);
-				if (m) {
-					const n = parseInt(m[1], 16);
-					return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
-				}
-				return [0, 0, 0];
+				return m ? this.unpackRgb(parseInt(m[1], 16)) : [0, 0, 0];
 			}
 		}
 	}

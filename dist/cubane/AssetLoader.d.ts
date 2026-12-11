@@ -61,6 +61,8 @@ export declare class AssetLoader {
      * Get a string resource (JSON files, etc.)
      */
     getResourceString(path: string, silent?: boolean): Promise<string | undefined>;
+    /** Read every definition at a path, from highest to lowest pack priority. */
+    getResourceStrings(path: string): Promise<string[]>;
     /**
      * Get a binary resource (textures, etc.)
      */
