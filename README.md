@@ -1,3 +1,5 @@
+# This project is forked from https://github.com/Schem-at/schematic-renderer
+
 # Schematic Renderer
 
 A powerful, high-performance 3D rendering library for Minecraft schematics (.schematic, .schem, .litematic), built with Three.js and Rust/WASM.
@@ -60,6 +62,28 @@ cp node_modules/schematic-renderer/dist/packs/redstone-tweaks.zip public/packs/ 
 then pass `vanillaPackUrl: "/pack.zip"`. Without it the viewer renders with
 placeholder textures. Replacing the pack on your server propagates to all
 returning visitors automatically (hash-compared each boot).
+
+## Embedding a schematic viewer
+
+`createSchematicViewer(container, { vanillaPackUrl: "/pack.zip" })` provides the canvas, picking, navigation and PNG capture. The embedding page supplies its own controls and panels.
+
+- Use `viewer.getMaterialItems()` for inventory rows with display names, sprite URLs, stack sizes and shulker breakdowns. `viewer.getMaterials()` reports placed block IDs and counts for schematic statistics.
+- Pass the ID from `viewer.pickBlock(x, y)` to `getBlockDisplay(id)` for the placed block's name and sprite. The pick also carries its coordinates, state and block-entity data.
+- Scrolling the canvas in Explore changes `viewer.flySpeed`. Subscribe with `viewer.onFlySpeedChange(listener)` to keep a slider in sync. For percentage readouts, divide the slider values by `DEFAULT_FLY_SPEED` or `DEFAULT_LOOK_SENSITIVITY` and multiply by 100.
+- Use `viewer.getLayerRange(axis)` for the slider bounds along `"x"`, `"y"`, or `"z"`. Call `viewer.setLayerView({ axis, top, direction })` with `"above"` or `"below"` to include the chosen coordinate and everything on that side. Use `single: true` for the chosen coordinate only, and pass `null` to show the whole schematic.
+- Java structure files saved as `.nbt` can be loaded with `viewer.load()` alongside Sponge schematics and Litematica files.
+
+### Updating Minecraft assets
+
+With Node.js 22.20 or newer and the renderer dependencies installed, run:
+
+```sh
+npm run update:minecraft -- 26.4
+```
+
+Pass the exact Minecraft Java version to update. The command downloads and verifies Mojang's client and resource assets, builds `test/public/pack.zip`, generates vanilla block and item sprites with [Minecraft Emojis](https://github.com/CommandLeo/minecraft-emojis), and reads names and stack sizes with [Minecraft Data Extractor](https://github.com/CommandLeo/minecraft-data-extractor). It bundles the sprites and metadata, runs the renderer tests, and builds the package and its `dist/pack.zip` locally. Generation failures leave the previous assets in place.
+
+When updating an embed, install the new renderer package and serve its new `dist/pack.zip` at the URL already configured as `vanillaPackUrl`. Update the [Redstone Tweaks overlay](https://modrinth.com/resourcepack/redstone-tweaks) separately when a compatible release is available. The viewer caches overlays loaded by `ensureTopPack()`, so use a new versioned URL and remove the previous overlay from the embed's stored packs when switching versions.
 
 ## Basic Usage
 

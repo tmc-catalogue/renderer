@@ -9,6 +9,14 @@ import type { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js
 
 export type ViewMode = "orbit" | "plan" | "explore";
 
+export const DEFAULT_FLY_SPEED = 22;
+export const DEFAULT_LOOK_SENSITIVITY = 1;
+
+const WHEEL_FLY_SPEED_MIN = 4;
+const WHEEL_FLY_SPEED_MAX = 80;
+const WHEEL_FLY_SPEED_PIXELS_PER_STEP = 40;
+const WHEEL_FLY_SPEED_GESTURE_MS = 180;
+
 interface CamState {
 	position: THREE.Vector3;
 	target: THREE.Vector3;
@@ -19,7 +27,9 @@ interface CamState {
 }
 
 interface Tween {
-	from: { position: THREE.Vector3; target: THREE.Vector3 };
+	fromTarget: THREE.Vector3;
+	fromOffset: THREE.Spherical;
+	toOffset: THREE.Spherical;
 	to: CamState;
 	start: number;
 }
@@ -31,13 +41,11 @@ export interface ViewControllerHost {
 	bounds: () => THREE.Box3 | null;
 	invalidate: () => void;
 	setContinuous: (reason: string, active: boolean) => void;
-	/** The renderer's own WASD glide, which would double up with plan and explore keys. */
-	setGlideEnabled: (enabled: boolean) => void;
+	onFlySpeedChange: (speed: number) => void;
 }
 
 const TWEEN_SECONDS = 0.5;
 const ISO_DIR = new THREE.Vector3(0.7, 0.55, 0.7).normalize();
-const FLY_SPEED = 22;
 const PLAN_PAN_SPEED = 1.2;
 const LOOK_SENSITIVITY = 0.0022;
 // Chrome occasionally reports a whole-screen jump as one locked movement event
@@ -50,6 +58,7 @@ let rawInputSupported = true;
 
 const PLAN_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
 const TOUCHPAD_ROTATE = 0.006; // radians per scrolled pixel
+const NAV_CUBE_ROTATE = 0.016; // radians per dragged pixel
 const TOUCHPAD_GESTURE_MS = 400;
 
 // Two-finger touchpad scrolls arrive as pixel wheel events: Chrome reports their legacy
@@ -94,8 +103,11 @@ export class ViewController {
 	private lockLook = false;
 	private touchpadUntil = 0;
 
-	public flySpeed = FLY_SPEED;
-	public lookSensitivity = 1;
+	private flySpeedValue = DEFAULT_FLY_SPEED;
+	private flyWheelSteps = 0;
+	private lastFlyWheelAt = -Infinity;
+
+	public lookSensitivity = DEFAULT_LOOK_SENSITIVITY;
 
 	constructor(private host: ViewControllerHost) {
 		window.addEventListener("keydown", this.onKeyDown);
@@ -117,6 +129,18 @@ export class ViewController {
 		return this.mode;
 	}
 
+	get flySpeed(): number {
+		return this.flySpeedValue;
+	}
+
+	setFlySpeed(value: number): void {
+		if (!Number.isFinite(value)) return;
+		const speed = Math.max(1, value);
+		if (speed === this.flySpeedValue) return;
+		this.flySpeedValue = speed;
+		this.host.onFlySpeedChange(speed);
+	}
+
 	get pointerLock(): boolean {
 		return this.lockLook;
 	}
@@ -130,12 +154,13 @@ export class ViewController {
 		return () => this.listeners.delete(listener);
 	}
 
-	frame(): void {
+	frame(animate = false): void {
 		this.saved.clear();
 		this.tween = null;
 		if (this.mode !== "orbit") this.switchTo("orbit");
 		const iso = this.isoFrame();
-		if (iso) this.apply(iso);
+		if (iso && animate) this.startTween(iso);
+		else if (iso) this.apply(iso);
 		this.applyBindings();
 	}
 
@@ -166,6 +191,17 @@ export class ViewController {
 			position: from.target.clone().addScaledVector(dir.normalize(), distance),
 			target: from.target.clone(),
 		});
+	}
+
+	/** Orbit the camera from the current orientation while the navigation cube is dragged. */
+	dragOrbit(dx: number, dy: number): void {
+		if (this.mode !== "orbit") return;
+		if (this.tween) {
+			this.tween = null;
+			this.applyBindings();
+			this.syncContinuous();
+		}
+		this.rotateOrbit(dx * NAV_CUBE_ROTATE, dy * NAV_CUBE_ROTATE);
 	}
 
 	/** In explore, a click captures the mouse like the game does; Esc releases it. */
@@ -228,12 +264,12 @@ export class ViewController {
 	private switchTo(mode: ViewMode): void {
 		if (this.mode === "explore" && this.pointerLocked) document.exitPointerLock();
 		this.mode = mode;
+		this.flyWheelSteps = 0;
 		this.pressed.clear();
 		this.looking = null;
 		this.touchForward = this.touchStrafe = this.touchVertical = 0;
 		this.velocity.set(0, 0, 0);
 		if (mode === "explore") this.enterExplore();
-		this.host.setGlideEnabled(mode === "orbit");
 		this.applyBindings();
 		this.host.invalidate();
 		for (const listener of this.listeners) listener(mode);
@@ -315,14 +351,17 @@ export class ViewController {
 		camera.near = Math.min(camera.near, to.near);
 		camera.far = Math.max(camera.far, to.far);
 		camera.updateProjectionMatrix();
-		this.tween = {
-			from: {
-				position: camera.position.clone(),
-				target: controls?.target.clone() ?? to.target.clone(),
-			},
-			to,
-			start: performance.now(),
-		};
+		const fromTarget = controls?.target.clone() ?? to.target.clone();
+		const fromOffset = new THREE.Spherical().setFromVector3(
+			camera.position.clone().sub(fromTarget)
+		);
+		const toOffset = new THREE.Spherical().setFromVector3(to.position.clone().sub(to.target));
+		// Follow the shorter azimuth around the target to avoid crossing through the build.
+		toOffset.theta =
+			fromOffset.theta +
+			THREE.MathUtils.euclideanModulo(toOffset.theta - fromOffset.theta + Math.PI, 2 * Math.PI) -
+			Math.PI;
+		this.tween = { fromTarget, fromOffset, toOffset, to, start: performance.now() };
 		if (controls) controls.enabled = false;
 		this.syncContinuous();
 	}
@@ -334,8 +373,16 @@ export class ViewController {
 		const k = ease(t);
 		const camera = this.host.camera();
 		const controls = this.host.controls();
-		camera.position.lerpVectors(tween.from.position, tween.to.position, k);
-		const target = new THREE.Vector3().lerpVectors(tween.from.target, tween.to.target, k);
+		const { fromOffset, toOffset } = tween;
+		const target = new THREE.Vector3().lerpVectors(tween.fromTarget, tween.to.target, k);
+		const lerp = THREE.MathUtils.lerp;
+		camera.position
+			.setFromSphericalCoords(
+				lerp(fromOffset.radius, toOffset.radius, k),
+				lerp(fromOffset.phi, toOffset.phi, k),
+				lerp(fromOffset.theta, toOffset.theta, k)
+			)
+			.add(target);
 		if (controls) controls.target.copy(target);
 		camera.lookAt(target);
 		this.host.invalidate();
@@ -462,10 +509,14 @@ export class ViewController {
 		this.applyBindings();
 	};
 
-	// Touchpads: two-finger scroll orbits (pans in plan, or with Shift), looks around in
-	// explore; pinch (a ctrl+wheel) still zooms through OrbitControls.
+	// Scroll adjusts fly speed in explore. Outside explore, two-finger touchpad
+	// scroll orbits or pans, while pinch still zooms through OrbitControls.
 	private onWheel = (e: WheelEvent) => {
 		if (e.ctrlKey) return;
+		if (this.mode === "explore") {
+			this.adjustFlySpeedFromWheel(e);
+			return;
+		}
 		const now = performance.now();
 		// a gesture's inertia tail can look like a mouse; keep classifying it as one
 		if (now > this.touchpadUntil && !isTouchpadWheel(e)) return;
@@ -473,20 +524,50 @@ export class ViewController {
 		e.preventDefault();
 		e.stopImmediatePropagation();
 		if (this.tween) return;
-		if (this.mode === "explore") return this.look(e.deltaX, e.deltaY);
 		if (this.mode === "plan" || e.shiftKey) this.touchpadPan(e.deltaX, e.deltaY);
-		else this.touchpadOrbit(e.deltaX, e.deltaY);
+		else this.rotateOrbit(e.deltaX * TOUCHPAD_ROTATE, e.deltaY * TOUCHPAD_ROTATE);
 	};
 
-	private touchpadOrbit(dx: number, dy: number): void {
+	private adjustFlySpeedFromWheel(event: WheelEvent): void {
+		const mode = event.deltaMode;
+		const { deltaX, deltaY } = event;
+		if (!deltaY || Math.abs(deltaY) < Math.abs(deltaX)) return;
+		event.preventDefault();
+		event.stopImmediatePropagation();
+		const now = performance.now();
+		const wheelSteps =
+			mode === WheelEvent.DOM_DELTA_PIXEL
+				? deltaY / WHEEL_FLY_SPEED_PIXELS_PER_STEP
+				: Math.sign(deltaY);
+		if (
+			now - this.lastFlyWheelAt > WHEEL_FLY_SPEED_GESTURE_MS ||
+			this.flyWheelSteps * wheelSteps < 0
+		) {
+			this.flyWheelSteps = 0;
+		}
+		this.lastFlyWheelAt = now;
+		this.flyWheelSteps += wheelSteps;
+		const steps = Math.trunc(this.flyWheelSteps);
+		if (!steps) return;
+		this.flyWheelSteps -= steps;
+		this.setFlySpeed(
+			THREE.MathUtils.clamp(
+				this.flySpeed - steps,
+				Math.min(WHEEL_FLY_SPEED_MIN, this.flySpeed),
+				Math.max(WHEEL_FLY_SPEED_MAX, this.flySpeed)
+			)
+		);
+	}
+
+	private rotateOrbit(azimuth: number, polar: number): void {
 		const controls = this.host.controls();
 		if (!controls) return;
 		const camera = this.host.camera();
 		const offset = camera.position.clone().sub(controls.target);
 		const spherical = new THREE.Spherical().setFromVector3(offset);
-		spherical.theta -= dx * TOUCHPAD_ROTATE;
+		spherical.theta -= azimuth;
 		spherical.phi = THREE.MathUtils.clamp(
-			spherical.phi - dy * TOUCHPAD_ROTATE,
+			spherical.phi - polar,
 			Math.max(controls.minPolarAngle, 1e-3),
 			Math.min(controls.maxPolarAngle, Math.PI - 1e-3)
 		);

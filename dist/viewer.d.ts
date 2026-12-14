@@ -1,5 +1,6 @@
 import { SchematicRenderer } from "./SchematicRenderer";
 import { type ViewMode } from "./viewer/ViewController";
+import { type MaterialItemCount } from "./viewer/MaterialItems";
 export type { ViewMode };
 export type ViewerMode = "auto" | "gpu" | "cpu";
 export type ViewerControls = "orbit" | "shulkr" | "fps";
@@ -14,7 +15,7 @@ export interface SchematicViewerOptions {
     mode?: ViewerMode;
     /** Orientation cube in the top-left corner while orbiting (default true). */
     navCube?: boolean;
-    /** Camera controls flavor (default "shulkr" — smooth orbit + WASD). */
+    /** Camera controls flavor. "orbit" is the default and "shulkr" is an alias for it. */
     controls?: ViewerControls;
     /** Optional URL of a vanilla resource pack zip; without it blocks use placeholder textures. */
     vanillaPackUrl?: string;
@@ -52,10 +53,17 @@ export interface SchematicInfo {
     uniqueBlocks: number;
     regions: string[];
 }
-/** Layer view: everything up to `top`, or only `top` when `single`. */
+export type LayerAxis = "x" | "y" | "z";
+export type LayerDirection = "below" | "above";
 export interface LayerView {
+    /** Inclusive cutoff in the schematic's coordinates along the chosen axis. */
     top: number;
+    /** Show just the cutoff layer. */
     single?: boolean;
+    /** Defaults to Y. */
+    axis?: LayerAxis;
+    /** Which side of the cutoff to include when showing multiple layers. Defaults to below. */
+    direction?: LayerDirection;
 }
 export type SchematicFormat = "litematic" | "schem" | "mcstructure";
 export declare class SchematicViewer {
@@ -73,6 +81,7 @@ export declare class SchematicViewer {
     private navCube;
     private materialCache;
     private materialCacheRevision?;
+    private flySpeedListeners;
     private highlight;
     private blockShapes?;
     private source;
@@ -114,7 +123,6 @@ export declare class SchematicViewer {
     private syncNavCube;
     private get schematic();
     private get displayedSchematic();
-    private visibleY;
     private worldBounds;
     private localBounds;
     private fitGrid;
@@ -130,14 +138,24 @@ export declare class SchematicViewer {
     setPointerLock(enabled: boolean): void;
     /** Capture the mouse now (must run inside a click or key handler). */
     lockPointer(): void;
+    get lookSensitivity(): number;
     setLookSensitivity(multiplier: number): void;
     get pointerLock(): boolean;
     flyMove(forward: number, strafe: number): void;
     flyVertical(vertical: number): void;
+    get flySpeed(): number;
     setFlySpeed(blocksPerSecond: number): void;
+    /** Follow Explore speed changes from scrolling and from setFlySpeed(). */
+    onFlySpeedChange(listener: (speed: number) => void): () => void;
     setGridVisible(visible: boolean): void;
     get gridVisible(): boolean;
+    /** Inclusive Y range of the complete schematic. */
     get layerRange(): {
+        min: number;
+        max: number;
+    } | null;
+    /** Inclusive occupied range of the complete schematic along the chosen axis. */
+    getLayerRange(axis?: LayerAxis): {
         min: number;
         max: number;
     } | null;
@@ -153,6 +171,8 @@ export declare class SchematicViewer {
     private observeLayerSource;
     /** Block counts of the loaded schematic, most common first (air excluded). */
     getMaterials(): MaterialCount[];
+    /** Inventory items represented by the placed blocks, grouped by item ID. */
+    getMaterialItems(): MaterialItemCount[];
     getInfo(): SchematicInfo | null;
     /**
      * The block under a viewport point (client coordinates). Steps the view ray through

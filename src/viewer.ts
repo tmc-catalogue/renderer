@@ -9,11 +9,17 @@
 //	viewer.dispose();
 import * as THREE from "three";
 import { SchematicRenderer } from "./SchematicRenderer";
-import { SchematicBlocks, fluidPaletteStates } from "./meshing/SchematicBlocks";
+import { SchematicBlocks, fluidPaletteStates, type BlockBounds } from "./meshing/SchematicBlocks";
 import { BlockShapes, isPickable } from "./viewer/BlockShapes";
 import type { SchematicWrapper } from "./nucleationExports";
 import { FloorGrid } from "./viewer/FloorGrid";
-import { ViewController, type ViewMode } from "./viewer/ViewController";
+import {
+	DEFAULT_FLY_SPEED,
+	DEFAULT_LOOK_SENSITIVITY,
+	ViewController,
+	type ViewMode,
+} from "./viewer/ViewController";
+import { countMaterialItems, type MaterialItemCount } from "./viewer/MaterialItems";
 import { NavCube } from "./viewer/NavCube";
 
 export type { ViewMode };
@@ -33,7 +39,7 @@ export interface SchematicViewerOptions {
 	mode?: ViewerMode;
 	/** Orientation cube in the top-left corner while orbiting (default true). */
 	navCube?: boolean;
-	/** Camera controls flavor (default "shulkr" — smooth orbit + WASD). */
+	/** Camera controls flavor. "orbit" is the default and "shulkr" is an alias for it. */
 	controls?: ViewerControls;
 	/** Optional URL of a vanilla resource pack zip; without it blocks use placeholder textures. */
 	vanillaPackUrl?: string;
@@ -71,10 +77,37 @@ export interface SchematicInfo {
 	regions: string[];
 }
 
-/** Layer view: everything up to `top`, or only `top` when `single`. */
+export type LayerAxis = "x" | "y" | "z";
+export type LayerDirection = "below" | "above";
+
 export interface LayerView {
+	/** Inclusive cutoff in the schematic's coordinates along the chosen axis. */
 	top: number;
+	/** Show just the cutoff layer. */
 	single?: boolean;
+	/** Defaults to Y. */
+	axis?: LayerAxis;
+	/** Which side of the cutoff to include when showing multiple layers. Defaults to below. */
+	direction?: LayerDirection;
+}
+
+const LAYER_AXIS_INDEX: Record<LayerAxis, number> = { x: 0, y: 1, z: 2 };
+
+/** Bounds passed to SchematicObject use an exclusive maximum. */
+function getLayerClip(bounds: BlockBounds | null, view: LayerView | null): BlockBounds | null {
+	if (!bounds || !view) return null;
+	const index = LAYER_AXIS_INDEX[view.axis ?? "y"];
+	const lowest = bounds.min[index];
+	const highest = bounds.max[index];
+	const cutoff = Math.trunc(THREE.MathUtils.clamp(view.top, lowest, highest));
+	const above = view.direction === "above";
+	if (!view.single && (above ? cutoff === lowest : cutoff === highest)) return null;
+
+	const min: BlockBounds["min"] = [...bounds.min];
+	const max: BlockBounds["max"] = [bounds.max[0] + 1, bounds.max[1] + 1, bounds.max[2] + 1];
+	if (view.single || above) min[index] = cutoff;
+	if (view.single || !above) max[index] = cutoff + 1;
+	return { min, max };
 }
 
 type LayerSourceVersion = { wrapper: SchematicWrapper; revision: number };
@@ -104,6 +137,7 @@ export class SchematicViewer {
 	private navCube: NavCube | null = null;
 	private materialCache: MaterialCount[] | null = null;
 	private materialCacheRevision?: number;
+	private flySpeedListeners = new Set<(speed: number) => void>();
 	private highlight: THREE.LineSegments | null = null;
 	private blockShapes?: BlockShapes;
 	private source: any = null;
@@ -177,13 +211,9 @@ export class SchematicViewer {
 			} as any
 		);
 		this.renderer = renderer as any;
-		// controls flavor (consumer-reported: this option was accepted but never
-		// wired — enableShulkrControls had zero call sites, so every consumer got
-		// plain orbit regardless of the option):
-		//   "shulkr" (default) = smooth orbit + WASD via the ShulkrControls layer
-		//   "orbit"             = plain orbit only
-		//   "fps"               = fly controls with pointer-lock mouse look
-		const flavor: ViewerControls = this.options.controls ?? "shulkr";
+		// Plan and Explore handle movement keys themselves. Disable the raw
+		// renderer's WASD glide layer so Orbit only uses pointer controls.
+		const flavor: ViewerControls = this.options.controls ?? "orbit";
 		try {
 			const cm: any = renderer.cameraManager;
 			if (flavor === "fps") {
@@ -191,8 +221,7 @@ export class SchematicViewer {
 				cm.initializeFlyControls();
 			} else {
 				cm.switchControls("orbit");
-				if (flavor === "shulkr") cm.enableShulkrControls();
-				else cm.disableShulkrControls?.();
+				cm.disableShulkrControls?.();
 			}
 		} catch {
 			/* presets optional */
@@ -452,12 +481,15 @@ export class SchematicViewer {
 			bounds: () => this.worldBounds(true),
 			invalidate: () => renderer.invalidate(),
 			setContinuous: (reason, active) => renderer.setContinuous(reason, active),
-			setGlideEnabled: (enabled) => cm.shulkrControls?.setEnabled(enabled),
+			onFlySpeedChange: (speed) => {
+				for (const listener of this.flySpeedListeners) listener(speed);
+			},
 		});
 		if (this.options.navCube ?? true) {
 			this.navCube = new NavCube(this.container, {
 				lookFrom: (direction) => this.view?.lookFrom(direction),
-				home: () => this.view?.frame(),
+				dragOrbit: (dx, dy) => this.view?.dragOrbit(dx, dy),
+				home: () => this.view?.frame(true),
 			});
 			this.syncNavCube();
 			this.view.onModeChange(() => this.syncNavCube());
@@ -487,14 +519,6 @@ export class SchematicViewer {
 
 	private get displayedSchematic(): any {
 		return this.slice ?? this.schematic;
-	}
-
-	private visibleY(): [number, number] {
-		const range = this.layerRange;
-		if (!range) return [-Infinity, Infinity];
-		if (!this.layers) return [range.min, range.max];
-		const top = Math.trunc(Math.min(Math.max(this.layers.top, range.min), range.max));
-		return [this.layers.single ? top : range.min, top];
 	}
 
 	private worldBounds(visibleOnly = false): THREE.Box3 | null {
@@ -572,8 +596,13 @@ export class SchematicViewer {
 		this.view?.lockPointer();
 	}
 
+	get lookSensitivity(): number {
+		return this.view?.lookSensitivity ?? DEFAULT_LOOK_SENSITIVITY;
+	}
+
 	setLookSensitivity(multiplier: number): void {
-		if (this.view) this.view.lookSensitivity = Math.max(0.05, multiplier);
+		if (this.view && Number.isFinite(multiplier))
+			this.view.lookSensitivity = Math.max(0.05, multiplier);
 	}
 
 	get pointerLock(): boolean {
@@ -588,8 +617,18 @@ export class SchematicViewer {
 		this.view?.flyVertical(vertical);
 	}
 
+	get flySpeed(): number {
+		return this.view?.flySpeed ?? DEFAULT_FLY_SPEED;
+	}
+
 	setFlySpeed(blocksPerSecond: number): void {
-		if (this.view) this.view.flySpeed = Math.max(1, blocksPerSecond);
+		this.view?.setFlySpeed(blocksPerSecond);
+	}
+
+	/** Follow Explore speed changes from scrolling and from setFlySpeed(). */
+	onFlySpeedChange(listener: (speed: number) => void): () => void {
+		this.flySpeedListeners.add(listener);
+		return () => this.flySpeedListeners.delete(listener);
 	}
 
 	setGridVisible(visible: boolean): void {
@@ -601,9 +640,16 @@ export class SchematicViewer {
 		return this.grid?.visible ?? false;
 	}
 
+	/** Inclusive Y range of the complete schematic. */
 	get layerRange(): { min: number; max: number } | null {
+		return this.getLayerRange();
+	}
+
+	/** Inclusive occupied range of the complete schematic along the chosen axis. */
+	getLayerRange(axis: LayerAxis = "y"): { min: number; max: number } | null {
 		const bounds = this.schematic?.getTightBounds(true);
-		return bounds ? { min: bounds.min[1], max: bounds.max[1] } : null;
+		const index = LAYER_AXIS_INDEX[axis];
+		return bounds ? { min: bounds.min[index], max: bounds.max[index] } : null;
 	}
 
 	get layerView(): LayerView | null {
@@ -658,21 +704,14 @@ export class SchematicViewer {
 		const wrapper = source.schematicWrapper;
 		const revision = source.schematicRevision;
 		const valid = () => current() && source.schematicWrapper === wrapper;
-		const range = this.layerRange;
+		const clip = getLayerClip(source.getTightBounds(true), this.layers);
 		let next: any = null;
-		const everything =
-			!this.layers || !range || (!this.layers.single && this.layers.top >= range.max);
 		try {
-			if (!everything) {
-				const { min, max } = source.getTightBounds(true);
-				const [bottom, top] = this.visibleY();
+			if (clip) {
 				const build = (this.layerBuild ??= 0) + 1;
 				this.layerBuild = build;
 				next = new source.constructor(r, `${source.name} [layers ${build}]`, wrapper, {
-					layerSourceBounds: {
-						min: [min[0], bottom, min[2]],
-						max: [max[0] + 1, top + 1, max[2] + 1],
-					},
+					layerSourceBounds: clip,
 					rotation: source.group.rotation,
 					scale: source.group.scale,
 					opacity: source.opacity,
@@ -686,13 +725,9 @@ export class SchematicViewer {
 			}
 			if (previous && valid()) await previous.getMeshes();
 			while (valid() && next?.hasOutdatedMeshes) {
-				const bounds = source.getTightBounds(true);
-				if (!bounds) return;
-				const [bottom, top] = this.visibleY();
-				next.setLayerSourceBounds({
-					min: [bounds.min[0], bottom, bounds.min[2]],
-					max: [bounds.max[0] + 1, top + 1, bounds.max[2] + 1],
-				});
+				const updatedClip = getLayerClip(source.getTightBounds(true), this.layers);
+				if (!updatedClip) return;
+				next.setLayerSourceBounds(updatedClip);
 				await next.refreshOutdatedMeshes();
 			}
 			while (valid() && !next && source.visible && source.hasOutdatedMeshes)
@@ -753,6 +788,11 @@ export class SchematicViewer {
 			.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
 		this.materialCacheRevision = schematic.schematicRevision;
 		return this.materialCache;
+	}
+
+	/** Inventory items represented by the placed blocks, grouped by item ID. */
+	getMaterialItems(): MaterialItemCount[] {
+		return countMaterialItems(this.getMaterials());
 	}
 
 	getInfo(): SchematicInfo | null {
@@ -900,6 +940,11 @@ export class SchematicViewer {
 			this.highlight.matrixAutoUpdate = false;
 			renderer.sceneManager.scene.add(this.highlight);
 		}
+		if (position && this.slice) {
+			const { x, y, z } = position;
+			const bounds = this.localBounds(this.slice, true);
+			if (!bounds?.containsPoint(new THREE.Vector3(x, y, z))) position = null;
+		}
 		this.highlight.visible = !!position && !!schematic;
 		if (position && schematic) {
 			schematic.group.updateWorldMatrix(true, false);
@@ -969,6 +1014,7 @@ export class SchematicViewer {
 		this.pickedStates = undefined;
 		this.ro?.disconnect();
 		this.view?.dispose();
+		this.flySpeedListeners.clear();
 		this.navCube?.dispose();
 		this.navCube = null;
 		this.grid?.dispose();

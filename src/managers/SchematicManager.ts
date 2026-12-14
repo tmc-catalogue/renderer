@@ -8,6 +8,7 @@ import { SchematicRenderer } from "../SchematicRenderer";
 import { MemoryLeakFix, clearAllCaches, forceGarbageCollection } from "../utils/MemoryLeakFix";
 import { GeometryBufferPool } from "../GeometryBufferPool";
 import { performanceMonitor } from "../performance/PerformanceMonitor";
+import { javaStructureToSchematic } from "../meshing/JavaStructureNbt";
 interface LoadingProgress {
 	stage: "file_reading" | "parsing" | "mesh_building" | "scene_setup";
 	progress: number; // 0-100
@@ -110,8 +111,7 @@ export class SchematicManager {
 		});
 		let schematicWrapper: SchematicWrapper;
 		if (schematicData instanceof ArrayBuffer) {
-			schematicWrapper = new SchematicWrapper();
-			schematicWrapper.from_data(new Uint8Array(schematicData));
+			schematicWrapper = this.parseSchematic(new Uint8Array(schematicData));
 		} else if (this.isSchematicWrapper(schematicData)) {
 			schematicWrapper = schematicData as SchematicWrapper;
 		} else {
@@ -168,6 +168,27 @@ export class SchematicManager {
 			progress: 100,
 			message: "Complete",
 		});
+	}
+
+	private parseSchematic(data: Uint8Array): SchematicWrapper {
+		const wrapper = new SchematicWrapper();
+		try {
+			let failure: { error: unknown } | undefined;
+			try {
+				wrapper.from_data(data);
+			} catch (error) {
+				failure = { error };
+			}
+			if (failure || wrapper.get_dimensions().every((dimension) => dimension === 0)) {
+				const javaStructure = javaStructureToSchematic(data);
+				if (javaStructure) wrapper.from_schematic(javaStructure);
+				else if (failure) throw failure.error;
+			}
+			return wrapper;
+		} catch (error) {
+			wrapper.free();
+			throw error;
+		}
 	}
 
 	public async removeAllSchematics() {

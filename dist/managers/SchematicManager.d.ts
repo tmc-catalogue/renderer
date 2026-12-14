@@ -36,6 +36,7 @@ export declare class SchematicManager {
     }>, options?: {
         onProgress?: (progress: LoadingProgress) => void;
     }): Promise<void>;
+    private parseSchematic;
     removeAllSchematics(): Promise<void>;
     /**
      * Performs comprehensive memory cleanup after schematic operations

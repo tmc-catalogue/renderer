@@ -1205,6 +1205,94 @@ describe("real multi-region schematics", () => {
 		await viewer.setLayerView(null);
 	});
 
+	it.each([
+		["x", 0],
+		["z", 2],
+	] as const)("meshes and picks inclusive %s slices in either direction", async (axis, index) => {
+		const original = wrapper();
+		const position = (layer: number): [number, number, number] => {
+			const cell: [number, number, number] = [4, 5, 6];
+			cell[index] = layer;
+			return cell;
+		};
+		for (const [layer, name] of [
+			[-3, "stone"],
+			[-1, "gold_block"],
+			[1, "diamond_block"],
+			[4, "water"],
+		] as const)
+			original.set_block(...position(layer), `minecraft:${name}`);
+
+		const { renderer, add } = scene();
+		const source = add("horizontal slice", roundTrip(original));
+		source.visible = true;
+		source.setPosition(new THREE.Vector3(4, 5, 6));
+
+		const camera = new THREE.OrthographicCamera(-1, 1, 1, -1);
+		camera.position.set(...position(-10)).add(source.group.position);
+		camera.lookAt(new THREE.Vector3(...position(-1)).add(source.group.position));
+		camera.updateMatrixWorld();
+		(renderer as any).cameraManager = { activeCamera: { camera } };
+
+		const canvas = document.createElement("canvas");
+		vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+		const viewer = Object.assign(Object.create(SchematicViewer.prototype), {
+			renderer,
+			source,
+			canvas,
+			layerGen: 0,
+			layerChain: Promise.resolve(),
+		}) as SchematicViewer;
+		const slice = () => (viewer as any).slice as SchematicObject | null;
+		const visibleBlocks = () =>
+			slice()
+				?.getAllBlocks()
+				.map(({ name }) => name)
+				.sort();
+		expect(viewer.getLayerRange(axis)).toEqual({ min: -3, max: 4 });
+		expect(viewer.layerRange).toEqual({ min: 5, max: 5 });
+
+		await viewer.setLayerView({ axis, top: -1.5, direction: "above" });
+		expect(source.group.visible).toBe(false);
+		expect(slice()?.getMeshRenderingBounds().min.getComponent(index)).toBe(-1);
+		expect(visibleBlocks()).toEqual([
+			"minecraft:diamond_block",
+			"minecraft:gold_block",
+			"minecraft:water",
+		]);
+		expect((await slice()?.getMeshes())?.some((mesh) => mesh.userData.fluidMesh)).toBe(true);
+		const [x, y, z] = position(-1);
+		expect(viewer.pickBlock(50, 50)).toMatchObject({
+			id: "minecraft:gold_block",
+			position: { x, y, z },
+		});
+		viewer.highlightBlock({ x, y, z });
+		const highlight = (viewer as any).highlight as THREE.LineSegments;
+		expect(highlight.visible).toBe(true);
+		const [hiddenX, hiddenY, hiddenZ] = position(-3);
+		viewer.highlightBlock({ x: hiddenX, y: hiddenY, z: hiddenZ });
+		expect(highlight.visible).toBe(false);
+
+		await viewer.setLayerView({ axis, top: -1.5 });
+		expect(visibleBlocks()).toEqual(["minecraft:gold_block", "minecraft:stone"]);
+		expect((await slice()?.getMeshes())?.some((mesh) => mesh.userData.fluidMesh)).toBe(false);
+		expect(viewer.pickBlock(50, 50)?.id).toBe("minecraft:stone");
+
+		await viewer.setLayerView({ axis, top: -1.5, direction: "above", single: true });
+		expect(visibleBlocks()).toEqual(["minecraft:gold_block"]);
+
+		await viewer.setLayerView({ axis, top: -3, direction: "above" });
+		expect(slice()).toBeNull();
+		expect(source.group.visible).toBe(true);
+		await source.setBlock(position(-4), "minecraft:emerald_block");
+		await (viewer as any).layerChain;
+		expect(source.group.visible).toBe(false);
+		expect(visibleBlocks()).toHaveLength(4);
+		expect(visibleBlocks()).not.toContain("minecraft:emerald_block");
+		await viewer.setLayerView(null);
+		expect(source.group.visible).toBe(true);
+	});
+
 	it("applies native integer layer cutoffs for single and cumulative views", async () => {
 		const original = wrapper();
 		original.set_block(0, -2, 0, "minecraft:stone");
