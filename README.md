@@ -81,7 +81,9 @@ With Node.js 22.20 or newer and the renderer dependencies installed, run:
 npm run update:minecraft -- 26.4
 ```
 
-Pass the exact Minecraft Java version to update. The command downloads and verifies Mojang's client and resource assets, builds `test/public/pack.zip`, generates vanilla block and item sprites with [Minecraft Emojis](https://github.com/CommandLeo/minecraft-emojis), and reads names and stack sizes with [Minecraft Data Extractor](https://github.com/CommandLeo/minecraft-data-extractor). It bundles the sprites and metadata, runs the renderer tests, and builds the package and its `dist/pack.zip` locally. Generation failures leave the previous assets in place.
+Pass the exact Minecraft Java version to update. The command downloads and verifies Mojang's client and resource assets, builds `test/public/pack.zip`, generates vanilla block and item sprites with [Minecraft Emojis](https://github.com/CommandLeo/minecraft-emojis), and reads names and stack sizes with [Minecraft Data Extractor](https://github.com/CommandLeo/minecraft-data-extractor). It bundles the sprites and metadata, runs the renderer tests, and rebuilds the package in `dist/` and the standalone demo in `dist-site/`. Generation failures leave the previous assets in place.
+
+Run `npm run build:site` to rebuild the standalone demo from the current assets without downloading a Minecraft version.
 
 When updating an embed, install the new renderer package and serve its new `dist/pack.zip` at the URL already configured as `vanillaPackUrl`. Update the [Redstone Tweaks overlay](https://modrinth.com/resourcepack/redstone-tweaks) separately when a compatible release is available. The viewer caches overlays loaded by `ensureTopPack()`, so use a new versioned URL and remove the previous overlay from the embed's stored packs when switching versions.
 

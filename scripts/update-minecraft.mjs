@@ -20,17 +20,6 @@ function run(command, args) {
 		throw new Error(`${command} failed (${result.signal ?? result.status}).`);
 }
 
-function npmTool(packageName, executable, args) {
-	run(process.env.npm_execpath, [
-		"exec",
-		"--yes",
-		`--package=${packageName}`,
-		"--",
-		executable,
-		...args,
-	]);
-}
-
 async function download(url, expectedSha1) {
 	const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
 	if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}`);
@@ -107,7 +96,30 @@ async function writeAtomically(path, bytes) {
 	}
 }
 
+async function replaceSite(buildDir) {
+	const site = join(root, "dist-site");
+	const backup = join(root, `.minecraft-site-previous-${process.pid}`);
+	let hadSite = true;
+	try {
+		await rename(site, backup);
+	} catch (error) {
+		if (error.code !== "ENOENT") throw error;
+		hadSite = false;
+	}
+	try {
+		await rename(buildDir, site);
+	} catch (error) {
+		if (hadSite) await rename(backup, site);
+		throw error;
+	}
+	if (hadSite) await rm(backup, { recursive: true, force: true });
+}
+
 async function update(id) {
+	const [{ DEFAULT_SIZE, runRender }, { extractAll }] = await Promise.all([
+		import("minecraft-emojis"),
+		import("minecraft-data-extractor"),
+	]);
 	const lock = join(root, ".minecraft-update.lock");
 	await mkdir(lock).catch((error) => {
 		if (error.code !== "EEXIST") throw error;
@@ -115,6 +127,7 @@ async function update(id) {
 	});
 	let work;
 	let buildDir;
+	let siteBuildDir;
 	try {
 		work = await mkdtemp(join(tmpdir(), "renderer-minecraft-"));
 		const cache = join(work, "cache");
@@ -127,25 +140,18 @@ async function update(id) {
 		await mkdir(join(cache, "jars", id), { recursive: true });
 		await writeFile(clientPath, client);
 
-		npmTool("minecraft-emojis@1.0.1", "minecraft-emojis", [
-			"render-emojis",
-			"-v",
-			id,
-			"--primary",
-			"--items",
-			"--skip-pack",
-			"fancy-dust",
-			"--skip-pack",
-			"3d-rails",
-			"--skip-pack",
-			"redstone-tweaks",
-			"-c",
-			cache,
-			"-o",
-			spriteOutput,
-		]);
+		const { manifest: sprites, errors } = await runRender([], {
+			version: id,
+			size: String(DEFAULT_SIZE),
+			primary: true,
+			items: true,
+			skipPack: ["fancy-dust", "3d-rails", "redstone-tweaks"],
+			cacheDir: cache,
+			out: spriteOutput,
+			silent: false,
+		});
+		if (errors.length) throw new Error(`Could not render Minecraft sprites: ${errors.join(", ")}`);
 		const spriteManifest = join(spriteOutput, "manifest.json");
-		const sprites = JSON.parse(await readFile(spriteManifest, "utf8"));
 		if (
 			sprites.minecraft !== id ||
 			sprites.packs?.length !== 1 ||
@@ -155,17 +161,16 @@ async function update(id) {
 				"Expected sprites for the selected Minecraft version with only vanilla assets."
 			);
 		}
-		npmTool("minecraft-data-extractor@1.0.0", "minecraft-data-extractor", [
-			"all",
-			"-v",
-			id,
-			"--only",
-			"block.registry,item.stack",
-			"-c",
-			cache,
-			"-o",
-			dataPath,
-		]);
+		const { version: extractedVersion } = await extractAll({
+			version: id,
+			only: "block.registry,item.stack",
+			cacheDir: cache,
+			outputPath: dataPath,
+			log: "text",
+		});
+		if (extractedVersion !== id) {
+			throw new Error(`Expected block and item data for Minecraft ${id}, got ${extractedVersion}.`);
+		}
 
 		console.log("Packing vanilla models, textures, and fonts.");
 		const pack = await createVanillaPack(version, client);
@@ -182,16 +187,19 @@ async function update(id) {
 		const previous = await Promise.all(outputs.map(([path]) => readFile(path)));
 		// TypeScript declaration maps use paths relative to their output directory.
 		buildDir = await mkdtemp(join(root, ".minecraft-dist-"));
+		siteBuildDir = await mkdtemp(join(root, ".minecraft-site-"));
 		try {
 			for (const [path, bytes] of outputs) await writeAtomically(path, bytes);
-			run(process.env.npm_execpath, ["run", "test:run"]);
+			run(join(root, "node_modules/vitest/vitest.mjs"), ["run"]);
 			run(join(root, "node_modules/typescript/bin/tsc"), [
 				"--project",
 				"tsconfig.build.json",
 				"--outDir",
 				buildDir,
 			]);
-			run(join(root, "node_modules/vite/bin/vite.js"), ["build", "--outDir", buildDir]);
+			const vite = join(root, "node_modules/vite/bin/vite.js");
+			run(vite, ["build", "--outDir", buildDir]);
+			run(vite, ["build", "--config", "vite.config.site.js", "--outDir", siteBuildDir]);
 			const entrypoints = ["schematic-renderer.es.js", "schematic-renderer.umd.js"];
 			const dist = join(root, "dist");
 			await cp(buildDir, dist, {
@@ -201,12 +209,14 @@ async function update(id) {
 			for (const name of entrypoints) {
 				await writeAtomically(join(dist, name), await readFile(join(buildDir, name)));
 			}
+			await replaceSite(siteBuildDir);
 		} catch (error) {
 			for (const [index, [path]] of outputs.entries()) await writeAtomically(path, previous[index]);
 			throw error;
 		}
-		console.log(`Minecraft ${id} assets and the local renderer build are ready.`);
+		console.log(`Minecraft ${id} assets, renderer package, and demo site are ready.`);
 	} finally {
+		if (siteBuildDir) await rm(siteBuildDir, { recursive: true, force: true });
 		if (buildDir) await rm(buildDir, { recursive: true, force: true });
 		if (work) await rm(work, { recursive: true, force: true });
 		await rm(lock, { recursive: true, force: true });
@@ -223,9 +233,6 @@ if (!id || ["--help", "-h"].includes(id)) {
 	process.exitCode = 1;
 } else if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 20)) {
 	console.error("The Minecraft asset tools require Node.js 22.20 or newer.");
-	process.exitCode = 1;
-} else if (!process.env.npm_execpath) {
-	console.error("Run this command through npm: npm run update:minecraft -- " + id);
 	process.exitCode = 1;
 } else {
 	try {
