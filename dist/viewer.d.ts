@@ -3,7 +3,7 @@ import { type ViewMode } from "./viewer/ViewController";
 import { type MaterialItemCount } from "./viewer/MaterialItems";
 export type { ViewMode };
 export type ViewerMode = "auto" | "gpu" | "cpu";
-export type ViewerControls = "orbit" | "shulkr" | "fps";
+export type ViewerControls = "orbit" | "fps";
 export interface ViewerStatus {
     phase: string;
     message?: string;
@@ -15,7 +15,7 @@ export interface SchematicViewerOptions {
     mode?: ViewerMode;
     /** Orientation cube in the top-left corner while orbiting (default true). */
     navCube?: boolean;
-    /** Camera controls flavor. "orbit" is the default and "shulkr" is an alias for it. */
+    /** Camera controls mode. Defaults to "orbit". */
     controls?: ViewerControls;
     /** Optional URL of a vanilla resource pack zip; without it blocks use placeholder textures. */
     vanillaPackUrl?: string;

@@ -1,4 +1,4 @@
-// shulkr-style ground grid: line density follows screen-space derivatives so it stays
+// Ground grid: line density follows screen-space derivatives so it stays
 // constant while zooming, and a radial fade hides the plane's edge.
 import * as THREE from "three";
 

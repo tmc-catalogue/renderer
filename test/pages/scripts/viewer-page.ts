@@ -1,5 +1,5 @@
 // viewer-page.ts — standalone viewer UI on the embeddable SchematicViewer API.
-// shulkr-style chrome: top URL bar, floating pill toolbar, layer popover.
+// Top URL bar, floating toolbar, and layer controls.
 import * as THREE from "three";
 import { createSchematicViewer, SchematicViewer, ViewerMode } from "../../../src/viewer";
 
@@ -42,7 +42,7 @@ async function ensureViewer(): Promise<SchematicViewer> {
 	});
 	(window as any).__viewer = viewer;
 	(window as any).THREE = THREE;
-	// outline-on-click inspector (shulkr-style selection box + block panel)
+	// Click-to-inspect selection box and block panel
 	try {
 		const r0 = viewer.raw as any;
 		r0?.enableInspector?.();
@@ -198,7 +198,7 @@ $("btn-shot").addEventListener("click", () => {
 	a.click();
 });
 
-// layer mode (shulkr-style slice): clip everything above layer N with a cap plane
+// Layer mode: clip everything above layer N with a cap plane
 $("btn-layer").addEventListener("click", () => layerPop.classList.toggle("open"));
 $("btn-layer-all").addEventListener("click", () => {
 	layerPop.classList.remove("open");
@@ -227,7 +227,7 @@ speedSlider.addEventListener("input", () => {
 	$("speedlbl").textContent = `${v} u/s`;
 	const cm = (viewer?.raw as any)?.cameraManager;
 	cm?.flyControls?.setMoveSpeed?.(v);
-	cm?.shulkrControls?.setSpeed?.(v / 20); // orbit flavor's speed scale differs
+	cm?.orbitKeyboardControls?.setSpeed?.(v / 20); // orbit flavor's speed scale differs
 });
 speedSlider.addEventListener("change", () => speedPop.classList.remove("open"));
 
@@ -261,7 +261,7 @@ function applyLayer(topVisible: number) {
 function setSlice(on: boolean) { sliceOn = on; }
 
 
-// ---------- shulkr-style block selection: voxel DDA pick + white outline ----------
+// ---------- Block selection: voxel DDA pick + white outline ----------
 let selGroup: THREE.Group | null = null;
 let lastPickToast = 0;
 function showSelection(so: any, cell: [number, number, number], worldOrigin: any, dir: any, hitT: number) {

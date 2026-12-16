@@ -1,4 +1,4 @@
-// shulkr-style camera modes over the renderer's damped OrbitControls:
+// Camera modes over the renderer's damped OrbitControls:
 //   orbit   — left drag rotates, right drag pans, wheel zooms to the cursor
 //   plan    — top-down; every drag pans, WASD pans
 //   explore — free flight: drag (or pointer lock) to look, WASD + Space/Shift to move

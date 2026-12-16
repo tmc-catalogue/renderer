@@ -6,7 +6,7 @@ import { CameraPath } from "../camera/CameraPath";
 import { CameraPathManager } from "./CameraPathManager";
 import { RecordingManager, RecordingOptions } from "./RecordingManager";
 import { FlyControls, FlyControlsOptions } from "./FlyControls";
-import { ShulkrControls, ShulkrControlsOptions } from "./ShulkrControls";
+import { OrbitKeyboardControls, OrbitKeyboardControlsOptions } from "./OrbitKeyboardControls";
 export interface CameraManagerOptions {
     position?: [number, number, number];
     defaultCameraPreset?: "perspective" | "isometric" | "perspective_fpv";
@@ -73,7 +73,7 @@ export declare class CameraManager extends EventEmitter {
     /** First-person fly controls instance */
     flyControls: FlyControls | null;
     private flyControlsEnabled;
-    shulkrControls: ShulkrControls | null;
+    orbitKeyboardControls: OrbitKeyboardControls | null;
     /** Per-frame callbacks run after the active controls update (dt in seconds). */
     readonly frameHooks: Set<(deltaTime: number) => void>;
     private autoOrbitEnabled;
@@ -151,11 +151,10 @@ export declare class CameraManager extends EventEmitter {
     update(deltaTime?: number): void;
     private updateControls;
     /**
-     * shulkr.com-style WASD flight over the damped orbit rig. Unlike fly mode this keeps
-     * orbit/pan/zoom fully active — keys just glide the whole rig through the scene.
+     * Enables WASD movement alongside orbit, pan, and zoom.
      */
-    enableShulkrControls(options?: ShulkrControlsOptions): ShulkrControls;
-    disableShulkrControls(): void;
+    enableOrbitKeyboardControls(options?: OrbitKeyboardControlsOptions): OrbitKeyboardControls;
+    disableOrbitKeyboardControls(): void;
     /**
      * Initialize fly controls for first-person navigation
      * @param options Optional fly controls configuration

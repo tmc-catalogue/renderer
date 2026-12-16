@@ -127,7 +127,7 @@ export class BlockMeshBuilder {
 		if (this.isWaterlogged(blockData)) {
 			mesh = await this.createWaterloggedBlockMesh(model, transform, block, biome);
 		} else if (blockData && this.isLiquidBlock(blockData)) {
-			// liquids render as FULL CUBES (shulkr/vanilla-source look): the pack's
+			// liquids render as full cubes: the pack's
 			// level-based water model has sub-1.0 heights, so stacked cells had
 			// horizontal gaps between them — "thin block" look, water vanishing when
 			// looking up through the slits, and non-flush faces that never culled

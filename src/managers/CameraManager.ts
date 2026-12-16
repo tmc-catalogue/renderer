@@ -12,7 +12,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 // @ts-ignore
 import { CreativeControls } from "three-creative-controls";
 import { FlyControls, FlyControlsOptions } from "./FlyControls";
-import { ShulkrControls, ShulkrControlsOptions } from "./ShulkrControls";
+import { OrbitKeyboardControls, OrbitKeyboardControlsOptions } from "./OrbitKeyboardControls";
 export interface CameraManagerOptions {
 	position?: [number, number, number]; // Initial camera position
 	defaultCameraPreset?: "perspective" | "isometric" | "perspective_fpv"; // Default camera preset to use
@@ -90,7 +90,7 @@ export class CameraManager extends EventEmitter {
 	/** First-person fly controls instance */
 	public flyControls: FlyControls | null = null;
 	private flyControlsEnabled: boolean = false;
-	public shulkrControls: ShulkrControls | null = null;
+	public orbitKeyboardControls: OrbitKeyboardControls | null = null;
 	/** Per-frame callbacks run after the active controls update (dt in seconds). */
 	public readonly frameHooks = new Set<(deltaTime: number) => void>();
 
@@ -616,45 +616,45 @@ export class CameraManager extends EventEmitter {
 			controls.update(deltaTime);
 		}
 
-		// shulkr-style WASD rides ON TOP of the active damped controls (no pointer lock,
-		// no mode switch) — it translates camera + orbit target together every frame
-		if (this.shulkrControls) {
-			this.shulkrControls.update(deltaTime);
+		// WASD moves the camera and orbit target together while orbit controls stay active.
+		if (this.orbitKeyboardControls) {
+			this.orbitKeyboardControls.update(deltaTime);
 		}
 	}
 
-	// ===== SHULKR CONTROLS API =====
+	// ===== ORBIT KEYBOARD CONTROLS API =====
 
 	/**
-	 * shulkr.com-style WASD flight over the damped orbit rig. Unlike fly mode this keeps
-	 * orbit/pan/zoom fully active — keys just glide the whole rig through the scene.
+	 * Enables WASD movement alongside orbit, pan, and zoom.
 	 */
-	public enableShulkrControls(options?: ShulkrControlsOptions): ShulkrControls {
-		if (this.shulkrControls) {
-			this.shulkrControls.dispose();
+	public enableOrbitKeyboardControls(
+		options?: OrbitKeyboardControlsOptions
+	): OrbitKeyboardControls {
+		if (this.orbitKeyboardControls) {
+			this.orbitKeyboardControls.dispose();
 		}
-		this.shulkrControls = new ShulkrControls(
+		this.orbitKeyboardControls = new OrbitKeyboardControls(
 			() => this.activeCamera.camera,
 			() => this.controls.get(this.activeControlKey),
 			options
 		);
-		this.shulkrControls.attach();
+		this.orbitKeyboardControls.attach();
 		// keys don't otherwise wake an idle on-demand render loop
-		this.shulkrControls.on("wake", () => this.schematicRenderer.invalidate());
-		this.shulkrControls.setEnabled(true);
-		this.shulkrControls.on("move", () => {
+		this.orbitKeyboardControls.on("wake", () => this.schematicRenderer.invalidate());
+		this.orbitKeyboardControls.setEnabled(true);
+		this.orbitKeyboardControls.on("move", () => {
 			this.emit("cameraMove", {
 				position: (this.activeCamera.position as THREE.Vector3).clone(),
 				rotation: (this.activeCamera.rotation as THREE.Euler).clone(),
 			});
 		});
-		this.emit("controlModeChanged", { mode: "shulkr" });
-		return this.shulkrControls;
+		this.emit("controlModeChanged", { mode: "orbit-keyboard" });
+		return this.orbitKeyboardControls;
 	}
 
-	public disableShulkrControls(): void {
-		if (this.shulkrControls) {
-			this.shulkrControls.setEnabled(false);
+	public disableOrbitKeyboardControls(): void {
+		if (this.orbitKeyboardControls) {
+			this.orbitKeyboardControls.setEnabled(false);
 		}
 		this.emit("controlModeChanged", { mode: "orbit" });
 	}

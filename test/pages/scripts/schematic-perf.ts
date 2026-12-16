@@ -444,8 +444,7 @@ function waitForRenderComplete(timeoutMs: number = 60000): Promise<any> {
     });
 }
 
-// Force render to wake up from idle mode
-function setupShulkrControls() {
+function setupCameraControls() {
     const modeSel = document.getElementById("opt-controls") as HTMLSelectElement;
     const hint = document.getElementById("controls-hint")!;
     const speed = document.getElementById("opt-speed") as HTMLInputElement;
@@ -461,7 +460,7 @@ function setupShulkrControls() {
 
     const HINTS: Record<string, string> = {
         orbit: "Drag to orbit, scroll to zoom, right-drag to pan (inertial damping).",
-        shulkr: "WASD fly · Space/Shift up/down — orbit, pan & scroll stay live. Speed via slider.",
+        "orbit-keyboard": "WASD fly · Space/Shift up/down — orbit, pan & scroll stay live. Speed via slider.",
         fps: "Click the canvas to lock the mouse — mouse-look, WASD, Space/C up/down, Shift sprint. Esc to release.",
     };
 
@@ -472,12 +471,12 @@ function setupShulkrControls() {
         if (modeSel.value !== "fps" && cam.isFlyControlsEnabled?.()) {
             cam.disableFlyControls?.();
         }
-        if (modeSel.value === "shulkr") {
-            if (!cam.shulkrControls) cam.enableShulkrControls({ baseSpeed: 40, smoothing: 0.12 });
-            cam.shulkrControls.setEnabled(true);
-            log("🎮 Shulkr WASD on — orbit stays live, glide-smoothed", "success");
-        } else if (cam.shulkrControls) {
-            cam.shulkrControls.setEnabled(false);
+        if (modeSel.value === "orbit-keyboard") {
+            if (!cam.orbitKeyboardControls) cam.enableOrbitKeyboardControls({ baseSpeed: 40, smoothing: 0.12 });
+            cam.orbitKeyboardControls.setEnabled(true);
+            log("🎮 Orbit with WASD enabled", "success");
+        } else if (cam.orbitKeyboardControls) {
+            cam.orbitKeyboardControls.setEnabled(false);
         }
         if (modeSel.value === "fps") {
             try {
@@ -491,7 +490,7 @@ function setupShulkrControls() {
     });
     speed.addEventListener("input", () => {
         lblSpeed.textContent = `${Number(speed.value).toFixed(1)}×`;
-        cam.shulkrControls?.setSpeed(Number(speed.value));
+        cam.orbitKeyboardControls?.setSpeed(Number(speed.value));
     });
     sens.addEventListener("input", () => {
         const f = Number(sens.value);
@@ -595,7 +594,7 @@ function setupInspector() {
         if (highlight) { highlight.parent?.remove(highlight); highlight.geometry?.dispose?.(); highlight = null; }
     };
 
-    /** shulkr-style selection: translucent white box + white outline at a block cell */
+    /** Block selection uses a translucent white box + white outline at a block cell */
     const showSelection = (so: any, cell: [number, number, number]) => {
         clearSelection();
         const g = new THREE.Group();
@@ -835,11 +834,11 @@ async function init() {
         if (oc) oc.zoomToCursor = true;
     } catch { /* non-fatal niceties */ }
 
-    // Shulkr controls: WASD over damped orbit + speed/sensitivity sliders
+    // Camera controls and speed/sensitivity sliders
     // (after initRenderer — needs cameraManager to exist)
-    setupShulkrControls();
+    setupCameraControls();
 
-    // Redstone Tweaks pack (converted from shulkr's editor msgpack)
+    // Redstone Tweaks resource pack
     document.getElementById("btn-pack")?.addEventListener("click", async (e) => {
         const btn = e.target as HTMLButtonElement;
         btn.disabled = true;
