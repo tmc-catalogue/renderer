@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import wasm from 'vite-plugin-wasm';
 import path from 'path';
 import fs from 'fs';
+import { entityModels } from './scripts/entity-models-plugin.mjs';
 import { fileURLToPath } from 'url';
 
 const pagesRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'test/pages');
@@ -44,7 +45,7 @@ export default defineConfig({
   },
   // no topLevelAwait polyfill plugin: it crashes this build (@swc "missing field type"),
   // and testers run modern Chrome where top-level await is native
-  plugins: [wasmInlinePlugin(), wasm()],
+  plugins: [entityModels(path.resolve(pagesRoot, '../../src/cubane/models.json')), wasmInlinePlugin(), wasm()],
   define: {
     'process.env': {},
     global: 'globalThis',

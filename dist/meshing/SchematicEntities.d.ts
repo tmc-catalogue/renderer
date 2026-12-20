@@ -4,6 +4,7 @@ interface Assets {
     block(state: string): Promise<THREE.Object3D | null>;
     texture(path: string): Promise<THREE.Texture>;
 }
+type Data = Record<string, any>;
 export declare class SchematicEntities {
     private assets;
     private models;
@@ -33,5 +34,7 @@ export declare class SchematicEntities {
         max: THREE.Vector3;
     }, cancelled: () => boolean): Promise<THREE.Group<THREE.Object3DEventMap>[]>;
 }
+/** Models an entity will most likely ask for, so they can be fetched together up front. */
+export declare function modelsFor(id: string, data: Data, out?: Set<string>, depth?: number): Set<string>;
 export {};
 //# sourceMappingURL=SchematicEntities.d.ts.map

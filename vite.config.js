@@ -3,6 +3,7 @@ import wasm from 'vite-plugin-wasm';
 import topLevelAwait from 'vite-plugin-top-level-await';
 import path from 'path';
 import fs from 'fs';
+import { entityModels } from './scripts/entity-models-plugin.mjs';
 
 const publicAssetsDir = path.resolve(__dirname, 'test/public');
 const benchmarkDirs = new Set(['gpu-mesher', 'schematics']);
@@ -71,6 +72,7 @@ export default defineConfig({
     },
   },
   plugins: [
+    entityModels(path.resolve(__dirname, 'src/cubane/models.json')),
     libraryPublicAssets(),
     wasmInlinePlugin(),
     // topLevelAwait(), // TEMP: plugin crashes lib build (missing field `type`) — testing without

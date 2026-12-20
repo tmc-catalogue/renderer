@@ -1,17 +1,45 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import models from "./models.json";
+// Built by scripts/entity-models-plugin.mjs from models.json: the names ship with the
+// bundle, each model's data is its own chunk fetched the first time it is needed.
+import { names, loaders } from "virtual:entity-models";
+
+const available = new Set<string>(names);
+const pending = new Map<string, Promise<ArrayBuffer>>();
 
 export function hasEntityModel(name: string): boolean {
-	return Object.prototype.hasOwnProperty.call(models, name);
+	return available.has(name);
+}
+
+/** Every model name in the bundle, without loading any model data. */
+export function entityModelNames(): readonly string[] {
+	return names;
+}
+
+/** The model's GLB bytes, fetched once and shared by every caller. */
+export function loadEntityModelData(name: string): Promise<ArrayBuffer> | null {
+	if (!hasEntityModel(name)) return null;
+	let data = pending.get(name);
+	if (!data) {
+		data = loaders[name]().then(({ default: base64 }) => {
+			const binary = atob(base64);
+			const bytes = new Uint8Array(binary.length);
+			for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+			return bytes.buffer;
+		});
+		// A failed fetch (offline, deploy swapped chunks) may succeed on a later try.
+		data.catch(() => pending.delete(name));
+		pending.set(name, data);
+	}
+	return data;
 }
 
 /** Raw models use block units and a feet origin. Block attachments add their own offset. */
 export async function loadEntityModel(name: string, loader = new GLTFLoader()) {
-	if (!hasEntityModel(name)) return null;
-	const binary = atob((models as Record<string, string>)[name]);
-	const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-	return (await loader.parseAsync(bytes.buffer, "")).scene;
+	const data = loadEntityModelData(name);
+	if (!data) return null;
+	// The parser keeps views into the buffer, so give each parse its own copy.
+	return (await loader.parseAsync((await data).slice(0), "")).scene;
 }
 
 export class EntityRenderer {

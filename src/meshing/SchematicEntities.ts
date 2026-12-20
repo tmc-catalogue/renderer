@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { hasEntityModel, loadEntityModel } from "../cubane/EntityRenderer";
+import { hasEntityModel, loadEntityModel, loadEntityModelData } from "../cubane/EntityRenderer";
 import { getBlockDisplay } from "../viewer/MaterialItems";
 import {
 	applyDisplayTransform,
@@ -573,9 +573,8 @@ export class SchematicEntities {
 		bounds: { enabled?: boolean; min: THREE.Vector3; max: THREE.Vector3 },
 		cancelled: () => boolean
 	) {
-		const result: THREE.Group[] = [];
+		const placed: { id: string; data: Data; position: THREE.Vector3 }[] = [];
 		for (const record of records) {
-			if (cancelled()) break;
 			const id = vanillaId(record?.id);
 			if (!id || !vector(record.position, 3)) continue;
 			const position = new THREE.Vector3().fromArray(record.position);
@@ -587,7 +586,21 @@ export class SchematicEntities {
 			)
 				continue;
 			try {
-				const root = await this.entity(id, decodeEntityNbt(record.nbt));
+				placed.push({ id, data: decodeEntityNbt(record.nbt), position });
+			} catch (error) {
+				console.warn("Failed to read entity", id, error);
+			}
+		}
+		// Start every model download at once; the build below then awaits them in order.
+		const wanted = new Set<string>();
+		for (const { id, data } of placed) modelsFor(id, data, wanted);
+		for (const name of wanted) loadEntityModelData(name)?.catch(() => {});
+
+		const result: THREE.Group[] = [];
+		for (const { id, data, position } of placed) {
+			if (cancelled()) break;
+			try {
+				const root = await this.entity(id, data);
 				if (!root.children.length) continue;
 				// Minecraft measures from block corners. Mesh cells are centered on integers.
 				root.position.copy(position).addScalar(-0.5);
@@ -598,4 +611,24 @@ export class SchematicEntities {
 		}
 		return result;
 	}
+}
+
+/** Models an entity will most likely ask for, so they can be fetched together up front. */
+export function modelsFor(id: string, data: Data, out = new Set<string>(), depth = 0) {
+	const name = modelName(id, data);
+	for (const candidate of [
+		name,
+		name + "_wool",
+		name + "_saddle",
+		name + "_outer",
+		id === "creeper" && data.powered ? "creeper_charge" : "",
+	])
+		if (candidate && hasEntityModel(candidate)) out.add(candidate);
+	if (data.equipment || data.ArmorItems) out.add("armor_layer_1").add("armor_layer_2");
+	if (depth < 16 && Array.isArray(data.Passengers))
+		for (const rider of data.Passengers) {
+			const riderId = vanillaId(rider?.id);
+			if (riderId) modelsFor(riderId, rider, out, depth + 1);
+		}
+	return out;
 }
