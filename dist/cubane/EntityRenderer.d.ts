@@ -1,4 +1,8 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+export declare function hasEntityModel(name: string): boolean;
+/** Raw models use block units and a feet origin. Block attachments add their own offset. */
+export declare function loadEntityModel(name: string, loader?: GLTFLoader): Promise<THREE.Group<THREE.Object3DEventMap> | null>;
 export declare class EntityRenderer {
     private debug;
     private loader;

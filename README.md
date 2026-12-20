@@ -2,6 +2,12 @@
 
 TMC Catalogue's browser-based 3D viewer and rendering library for Minecraft schematics. Open Litematica (`.litematic`), Sponge schematic (`.schem`), and Java structure (`.nbt`) files to inspect blocks, view individual layers, and take screenshots.
 
+## Static entities
+
+The viewer loads entities automatically. It shows mobs, boats, minecarts, passengers, armor stands, item frames, paintings, dropped items, projectiles, and block, item, and text displays. Layer views include entities whose saved positions fall inside the selected range.
+
+Models stay in a static pose. Items use flat inventory sprites. Some newer mobs use similar models or simplified geometry, and equipment, passenger placement, and text formatting are approximate. The viewer skips unsupported IDs and does not simulate AI, movement, or particles.
+
 ## Run the viewer locally
 
 ```sh
@@ -12,6 +18,8 @@ bun run start
 ```
 
 Open [the local viewer](http://localhost:4000/viewer.html) and drop a schematic file onto the page. You can also paste a schematic URL into the viewer.
+
+Open [the entity gallery](http://localhost:4000/entities.html) to browse 159 examples. Select **Screenshot lineup** for a 4K grid or a single-row PNG. The lineup scales each model to fit. Run `node scripts/entity-gallery.mjs` to regenerate the sample schematic and its index.
 
 ## Embed the viewer
 

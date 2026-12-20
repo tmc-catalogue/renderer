@@ -198,6 +198,7 @@ export declare class SchematicObject extends EventEmitter {
         embedImages?: boolean;
         animations?: THREE.AnimationClip[];
     }): Promise<void>;
+    private entityAssets?;
     private buildMeshes;
     /** Workers and palette tables belong to a renderer, not a schematic. Keep
      * different palettes from changing the worker's active template mid-build. */

@@ -38,6 +38,7 @@ export default defineConfig({
         perf: path.resolve(pagesRoot, 'schematic-perf.html'),
         playground: path.resolve(pagesRoot, 'playground.html'),
         viewer: path.resolve(pagesRoot, 'viewer.html'),
+        entities: path.resolve(pagesRoot, 'entities.html'),
       },
     },
   },

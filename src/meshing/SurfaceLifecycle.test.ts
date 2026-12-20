@@ -153,6 +153,28 @@ describe("incremental chunk edits", () => {
 });
 
 describe("surface edit lifecycle", () => {
+	it("attaches entities once per build and disposes their meshes on rebuild and unload", async () => {
+		const { object } = buildableSchematic();
+		object.schematicWrapper.get_entities = () => [
+			{ id: "minecraft:item_frame", position: [1.5, 2.5, 3.03125], nbt: { Facing: 3 } },
+		];
+		object.meshesReady = object.buildMeshes();
+		await object.meshesReady;
+		const frame = object.group.getObjectByName("entity:item_frame");
+		expect(frame.position.toArray()).toEqual([1, 2, 2.53125]);
+		const release = vi.spyOn(frame.children[0].geometry, "dispose");
+		await object.rebuildMesh();
+		expect(release).toHaveBeenCalledTimes(1);
+		expect(frame.parent).toBeNull();
+		const frames = object.group.children.filter(
+			(child: THREE.Object3D) => child.name === frame.name
+		);
+		expect(frames).toHaveLength(1);
+		const unload = vi.spyOn(frames[0].children[0].material, "dispose");
+		await object.dispose();
+		expect(unload).toHaveBeenCalledTimes(1);
+	});
+
 	it("shows terrain before baking signs and waits for signs before reporting the build ready", async () => {
 		const { object } = buildableSchematic();
 		const sign = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());

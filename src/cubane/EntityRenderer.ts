@@ -2,6 +2,18 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import models from "./models.json";
 
+export function hasEntityModel(name: string): boolean {
+	return Object.prototype.hasOwnProperty.call(models, name);
+}
+
+/** Raw models use block units and a feet origin. Block attachments add their own offset. */
+export async function loadEntityModel(name: string, loader = new GLTFLoader()) {
+	if (!hasEntityModel(name)) return null;
+	const binary = atob((models as Record<string, string>)[name]);
+	const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+	return (await loader.parseAsync(bytes.buffer, "")).scene;
+}
+
 export class EntityRenderer {
 	private debug: boolean = false;
 	private loader: GLTFLoader;
@@ -21,63 +33,20 @@ export class EntityRenderer {
 			return this.modelCache.get(entityName)!.clone();
 		}
 
-		// Check if the model exists
-		if (!(models as Record<string, string>)[entityName]) {
-			console.warn(`Model for entity "${entityName}" not found`);
-			return null;
-		}
-
 		try {
-			// Get the base64 model data
-			const base64Data = (models as Record<string, string>)[entityName];
-
-			// Convert base64 to binary data
-			const binaryString = atob(base64Data);
-			const bytes = new Uint8Array(binaryString.length);
-
-			for (let i = 0; i < binaryString.length; i++) {
-				bytes[i] = binaryString.charCodeAt(i);
-			}
-
-			// Load the model using GLTFLoader
-			return new Promise((resolve, reject) => {
-				this.loader.parse(
-					bytes.buffer,
-					"",
-					(gltf: { scene: THREE.Object3D }) => {
-						const model = gltf.scene;
-
-						// Traverse and fix material encoding
-						model.traverse((child) => {
-							if (child instanceof THREE.Mesh && child.material) {
-								const material = child.material as THREE.MeshStandardMaterial;
-
-								// Ensure textures are in linear color space for consistent gamma correction
-								if (material.map) {
-									material.map.colorSpace = THREE.LinearSRGBColorSpace;
-								}
-								if (material.emissiveMap) {
-									material.emissiveMap.colorSpace = THREE.LinearSRGBColorSpace;
-								}
-								// Handle other texture maps as needed
-
-								material.needsUpdate = true;
-							}
-						});
-
-						const group = new THREE.Group();
-						model.position.set(0, -0.5, 0);
-						group.add(model);
-
-						this.modelCache.set(entityName, group);
-						resolve(group.clone());
-					},
-					(error: any) => {
-						console.error(`Error loading entity model ${entityName}:`, error);
-						reject(error);
-					}
-				);
+			const model = await loadEntityModel(entityName, this.loader);
+			if (!model) return null;
+			model.traverse((child) => {
+				if (!(child instanceof THREE.Mesh)) return;
+				const material = child.material as THREE.MeshStandardMaterial;
+				if (material.map) material.map.colorSpace = THREE.LinearSRGBColorSpace;
+				if (material.emissiveMap) material.emissiveMap.colorSpace = THREE.LinearSRGBColorSpace;
 			});
+			const group = new THREE.Group();
+			model.position.set(0, -0.5, 0);
+			group.add(model);
+			this.modelCache.set(entityName, group);
+			return group.clone();
 		} catch (error) {
 			console.error(`Failed to create mesh for entity ${entityName}:`, error);
 			return null;

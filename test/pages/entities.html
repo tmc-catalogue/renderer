@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<title>Entity gallery · Schematic Renderer</title>
+		<style>
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				margin: 0;
+				background: #101417;
+				color: #e7ecf0;
+				font: 14px system-ui;
+				display: flex;
+				height: 100dvh;
+			}
+			aside {
+				width: 260px;
+				display: flex;
+				flex-direction: column;
+				border-right: 1px solid #30373c;
+				background: #181e22;
+				padding: 18px 12px 10px;
+			}
+			h1 {
+				font-size: 20px;
+				letter-spacing: -0.5px;
+				margin: 0 6px 5px;
+			}
+			small,
+			a {
+				color: #a2b1b9;
+				margin: 0 6px 14px;
+				font-size: 12px;
+			}
+			a {
+				margin: 12px 5px 4px;
+			}
+			input,
+			button,
+			select {
+				color: inherit;
+				font: inherit;
+				padding: 9px 11px;
+				border-radius: 7px;
+				background: #242c31;
+				border: 1px solid #36434b;
+				cursor: pointer;
+			}
+			input {
+				cursor: text;
+				background: #101518;
+				margin-bottom: 8px;
+				min-width: 0;
+			}
+			button:hover {
+				background: #344148;
+			}
+			button.active {
+				background: #214d41;
+				color: #abf7d0;
+			}
+			#list {
+				overflow: auto;
+				flex: 1;
+				margin-top: 6px;
+				scrollbar-width: thin;
+			}
+			#list button {
+				background: transparent;
+				text-align: left;
+				padding: 7px 11px;
+				width: 100%;
+				border: none;
+			}
+			#list button:hover {
+				background: #273239;
+			}
+			#list button.active {
+				background: #214d41;
+			}
+			h3 {
+				color: #94a7b3;
+				font-size: 11px;
+				text-transform: uppercase;
+				letter-spacing: 1.5px;
+				margin: 16px 10px 5px;
+			}
+			main {
+				flex: 1;
+				position: relative;
+				min-width: 0;
+			}
+			#mount {
+				position: absolute;
+				inset: 0;
+			}
+			#dock,
+			#help,
+			#loading {
+				position: absolute;
+				left: 50%;
+				transform: translateX(-50%);
+				background: #11191fe8;
+				border: 1px solid #354048;
+				border-radius: 12px;
+				padding: 8px;
+				display: flex;
+				align-items: center;
+				gap: 14px;
+				white-space: nowrap;
+			}
+			#dock {
+				bottom: 24px;
+			}
+			#help {
+				top: 16px;
+				font-size: 12px;
+				color: #c2ced6;
+				padding: 8px 14px;
+				pointer-events: none;
+			}
+			#loading {
+				top: 44%;
+				padding: 16px 24px;
+				max-width: 95%;
+				white-space: normal;
+			}
+			#dock button {
+				font-size: 20px;
+				padding: 4px 12px;
+			}
+			#caption {
+				text-align: center;
+				min-width: 185px;
+			}
+			#caption b {
+				font-size: 17px;
+			}
+			#caption span {
+				display: block;
+				font: 12px monospace;
+				color: #a3c9ba;
+				margin-top: 4px;
+			}
+			#pick {
+				display: none;
+			}
+			button:disabled {
+				opacity: 0.5;
+			}
+			#loading[hidden],
+			#dock[hidden] {
+				display: none;
+			}
+			@media (max-width: 700px) {
+				body {
+					flex-direction: column;
+				}
+				aside {
+					width: 100%;
+					padding: 8px;
+					display: grid;
+					grid-template-columns: 1fr auto;
+					gap: 8px;
+				}
+				aside h1,
+				aside small,
+				#help,
+				#list,
+				aside a {
+					display: none;
+				}
+				#pick {
+					display: block;
+					min-width: 0;
+					grid-column: 1/-1;
+				}
+				input {
+					margin: 0;
+				}
+				#dock {
+					gap: 5px;
+					bottom: 12px;
+				}
+				#caption {
+					min-width: 150px;
+				}
+				#caption span {
+					font-size: 10px;
+				}
+			}
+			#teaser {
+				margin: 6px 0 0;
+				color: #abf7d0;
+			}
+			#poster {
+				position: fixed;
+				inset: 0;
+				background: #101820;
+				z-index: 5;
+				overflow: auto;
+				align-content: center;
+			}
+			#poster canvas {
+				display: block;
+				max-height: 100dvh;
+				width: 100%;
+				object-fit: contain;
+			}
+			#poster.row canvas {
+				width: auto;
+				height: clamp(160px, 30vh, 360px);
+				max-width: none;
+			}
+			#actions {
+				position: fixed;
+				bottom: 14px;
+				left: 50%;
+				transform: translateX(-50%);
+				display: flex;
+				gap: 8px;
+				opacity: 0;
+				transition: opacity 0.2s;
+				white-space: nowrap;
+			}
+			#poster.tools #actions,
+			#actions:hover,
+			#actions:focus-within {
+				opacity: 1;
+			}
+			#poster:not(.tools) #actions:not(:hover) {
+				opacity: 0;
+			}
+		</style>
+	</head>
+	<body>
+		<aside>
+			<h1>Entity gallery</h1>
+			<small id="count">Loading schematic…</small
+			><input
+				id="search"
+				type="search"
+				placeholder="Search entities"
+				aria-label="Search entities"
+			/><button id="all">View all</button><button id="teaser">Screenshot lineup</button
+			><select id="pick" aria-label="Choose an entity"></select>
+			<div id="list"></div>
+			<a href="./schematics/entity-gallery.litematic" download>Download .litematic ↓</a>
+		</aside>
+		<main>
+			<div id="mount"></div>
+			<div id="help">Drag to orbit · Scroll to zoom · ← → to browse</div>
+			<div id="loading">Loading textures and models…</div>
+			<div id="dock" hidden>
+				<button id="prev" aria-label="Previous entity">←</button>
+				<div id="caption"><b id="name"></b><span id="id"></span></div>
+				<button id="next" aria-label="Next entity">→</button>
+			</div>
+		</main>
+		<div id="poster" hidden>
+			<div id="actions">
+				<button id="back">Back</button><button id="layout">Single row</button
+				><button id="save">Save PNG</button>
+			</div>
+		</div>
+		<script type="module" src="./scripts/entity-gallery.ts"></script>
+	</body>
+</html>

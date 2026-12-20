@@ -1,0 +1,961 @@
+[
+  {
+    "id": "allay",
+    "section": "Mobs",
+    "x": 3,
+    "z": 3
+  },
+  {
+    "id": "armadillo",
+    "section": "Mobs",
+    "x": 9,
+    "z": 3
+  },
+  {
+    "id": "axolotl",
+    "section": "Mobs",
+    "x": 15,
+    "z": 3
+  },
+  {
+    "id": "bat",
+    "section": "Mobs",
+    "x": 21,
+    "z": 3
+  },
+  {
+    "id": "bee",
+    "section": "Mobs",
+    "x": 27,
+    "z": 3
+  },
+  {
+    "id": "blaze",
+    "section": "Mobs",
+    "x": 33,
+    "z": 3
+  },
+  {
+    "id": "bogged",
+    "section": "Mobs",
+    "x": 39,
+    "z": 3
+  },
+  {
+    "id": "breeze",
+    "section": "Mobs",
+    "x": 45,
+    "z": 3
+  },
+  {
+    "id": "camel_husk",
+    "section": "Mobs",
+    "x": 51,
+    "z": 3
+  },
+  {
+    "id": "camel",
+    "section": "Mobs",
+    "x": 57,
+    "z": 3
+  },
+  {
+    "id": "cat",
+    "section": "Mobs",
+    "x": 63,
+    "z": 3
+  },
+  {
+    "id": "cave_spider",
+    "section": "Mobs",
+    "x": 69,
+    "z": 3
+  },
+  {
+    "id": "chicken",
+    "section": "Mobs",
+    "x": 75,
+    "z": 3
+  },
+  {
+    "id": "cod",
+    "section": "Mobs",
+    "x": 3,
+    "z": 9
+  },
+  {
+    "id": "copper_golem",
+    "section": "Mobs",
+    "x": 9,
+    "z": 9
+  },
+  {
+    "id": "cow",
+    "section": "Mobs",
+    "x": 15,
+    "z": 9
+  },
+  {
+    "id": "creaking",
+    "section": "Mobs",
+    "x": 21,
+    "z": 9
+  },
+  {
+    "id": "creeper",
+    "section": "Mobs",
+    "x": 27,
+    "z": 9
+  },
+  {
+    "id": "dolphin",
+    "section": "Mobs",
+    "x": 33,
+    "z": 9
+  },
+  {
+    "id": "donkey",
+    "section": "Mobs",
+    "x": 39,
+    "z": 9
+  },
+  {
+    "id": "drowned",
+    "section": "Mobs",
+    "x": 45,
+    "z": 9
+  },
+  {
+    "id": "elder_guardian",
+    "section": "Mobs",
+    "x": 51,
+    "z": 9
+  },
+  {
+    "id": "ender_dragon",
+    "section": "Mobs",
+    "x": 57,
+    "z": 9
+  },
+  {
+    "id": "enderman",
+    "section": "Mobs",
+    "x": 63,
+    "z": 9
+  },
+  {
+    "id": "endermite",
+    "section": "Mobs",
+    "x": 69,
+    "z": 9
+  },
+  {
+    "id": "evoker",
+    "section": "Mobs",
+    "x": 75,
+    "z": 9
+  },
+  {
+    "id": "fox",
+    "section": "Mobs",
+    "x": 3,
+    "z": 15
+  },
+  {
+    "id": "frog",
+    "section": "Mobs",
+    "x": 9,
+    "z": 15
+  },
+  {
+    "id": "frostbite",
+    "section": "Mobs",
+    "x": 15,
+    "z": 15
+  },
+  {
+    "id": "ghast",
+    "section": "Mobs",
+    "x": 21,
+    "z": 15
+  },
+  {
+    "id": "glow_squid",
+    "section": "Mobs",
+    "x": 27,
+    "z": 15
+  },
+  {
+    "id": "goat",
+    "section": "Mobs",
+    "x": 33,
+    "z": 15
+  },
+  {
+    "id": "guardian",
+    "section": "Mobs",
+    "x": 39,
+    "z": 15
+  },
+  {
+    "id": "happy_ghast",
+    "section": "Mobs",
+    "x": 45,
+    "z": 15
+  },
+  {
+    "id": "hoglin",
+    "section": "Mobs",
+    "x": 51,
+    "z": 15
+  },
+  {
+    "id": "horse",
+    "section": "Mobs",
+    "x": 57,
+    "z": 15
+  },
+  {
+    "id": "husk",
+    "section": "Mobs",
+    "x": 63,
+    "z": 15
+  },
+  {
+    "id": "iron_golem",
+    "section": "Mobs",
+    "x": 69,
+    "z": 15
+  },
+  {
+    "id": "llama",
+    "section": "Mobs",
+    "x": 75,
+    "z": 15
+  },
+  {
+    "id": "magma_cube",
+    "section": "Mobs",
+    "x": 3,
+    "z": 21
+  },
+  {
+    "id": "mooshroom",
+    "section": "Mobs",
+    "x": 9,
+    "z": 21
+  },
+  {
+    "id": "mule",
+    "section": "Mobs",
+    "x": 15,
+    "z": 21
+  },
+  {
+    "id": "nautilus",
+    "section": "Mobs",
+    "x": 21,
+    "z": 21
+  },
+  {
+    "id": "ocelot",
+    "section": "Mobs",
+    "x": 27,
+    "z": 21
+  },
+  {
+    "id": "panda",
+    "section": "Mobs",
+    "x": 33,
+    "z": 21
+  },
+  {
+    "id": "parched",
+    "section": "Mobs",
+    "x": 39,
+    "z": 21
+  },
+  {
+    "id": "parrot",
+    "section": "Mobs",
+    "x": 45,
+    "z": 21
+  },
+  {
+    "id": "phantom",
+    "section": "Mobs",
+    "x": 51,
+    "z": 21
+  },
+  {
+    "id": "pig",
+    "section": "Mobs",
+    "x": 57,
+    "z": 21
+  },
+  {
+    "id": "piglin_brute",
+    "section": "Mobs",
+    "x": 63,
+    "z": 21
+  },
+  {
+    "id": "piglin",
+    "section": "Mobs",
+    "x": 69,
+    "z": 21
+  },
+  {
+    "id": "pillager",
+    "section": "Mobs",
+    "x": 75,
+    "z": 21
+  },
+  {
+    "id": "polar_bear",
+    "section": "Mobs",
+    "x": 3,
+    "z": 27
+  },
+  {
+    "id": "pufferfish",
+    "section": "Mobs",
+    "x": 9,
+    "z": 27
+  },
+  {
+    "id": "rabbit",
+    "section": "Mobs",
+    "x": 15,
+    "z": 27
+  },
+  {
+    "id": "ravager",
+    "section": "Mobs",
+    "x": 21,
+    "z": 27
+  },
+  {
+    "id": "salmon",
+    "section": "Mobs",
+    "x": 27,
+    "z": 27
+  },
+  {
+    "id": "sheep",
+    "section": "Mobs",
+    "x": 33,
+    "z": 27
+  },
+  {
+    "id": "shulker",
+    "section": "Mobs",
+    "x": 39,
+    "z": 27
+  },
+  {
+    "id": "silverfish",
+    "section": "Mobs",
+    "x": 45,
+    "z": 27
+  },
+  {
+    "id": "skeleton_horse",
+    "section": "Mobs",
+    "x": 51,
+    "z": 27
+  },
+  {
+    "id": "skeleton",
+    "section": "Mobs",
+    "x": 57,
+    "z": 27
+  },
+  {
+    "id": "slime",
+    "section": "Mobs",
+    "x": 63,
+    "z": 27
+  },
+  {
+    "id": "sniffer",
+    "section": "Mobs",
+    "x": 69,
+    "z": 27
+  },
+  {
+    "id": "snow_golem",
+    "section": "Mobs",
+    "x": 75,
+    "z": 27
+  },
+  {
+    "id": "spider",
+    "section": "Mobs",
+    "x": 3,
+    "z": 33
+  },
+  {
+    "id": "squid",
+    "section": "Mobs",
+    "x": 9,
+    "z": 33
+  },
+  {
+    "id": "stray",
+    "section": "Mobs",
+    "x": 15,
+    "z": 33
+  },
+  {
+    "id": "strider",
+    "section": "Mobs",
+    "x": 21,
+    "z": 33
+  },
+  {
+    "id": "sulfur_cube",
+    "section": "Mobs",
+    "x": 27,
+    "z": 33
+  },
+  {
+    "id": "tadpole",
+    "section": "Mobs",
+    "x": 33,
+    "z": 33
+  },
+  {
+    "id": "trader_llama",
+    "section": "Mobs",
+    "x": 39,
+    "z": 33
+  },
+  {
+    "id": "tropical_fish",
+    "section": "Mobs",
+    "x": 45,
+    "z": 33
+  },
+  {
+    "id": "turtle",
+    "section": "Mobs",
+    "x": 51,
+    "z": 33
+  },
+  {
+    "id": "vex",
+    "section": "Mobs",
+    "x": 57,
+    "z": 33
+  },
+  {
+    "id": "villager",
+    "section": "Mobs",
+    "x": 63,
+    "z": 33
+  },
+  {
+    "id": "vindicator",
+    "section": "Mobs",
+    "x": 69,
+    "z": 33
+  },
+  {
+    "id": "wandering_trader",
+    "section": "Mobs",
+    "x": 75,
+    "z": 33
+  },
+  {
+    "id": "warden",
+    "section": "Mobs",
+    "x": 3,
+    "z": 39
+  },
+  {
+    "id": "witch",
+    "section": "Mobs",
+    "x": 9,
+    "z": 39
+  },
+  {
+    "id": "wither_skeleton",
+    "section": "Mobs",
+    "x": 15,
+    "z": 39
+  },
+  {
+    "id": "wither",
+    "section": "Mobs",
+    "x": 21,
+    "z": 39
+  },
+  {
+    "id": "wolf",
+    "section": "Mobs",
+    "x": 27,
+    "z": 39
+  },
+  {
+    "id": "zoglin",
+    "section": "Mobs",
+    "x": 33,
+    "z": 39
+  },
+  {
+    "id": "zombie_horse",
+    "section": "Mobs",
+    "x": 39,
+    "z": 39
+  },
+  {
+    "id": "zombie_nautilus",
+    "section": "Mobs",
+    "x": 45,
+    "z": 39
+  },
+  {
+    "id": "zombie",
+    "section": "Mobs",
+    "x": 51,
+    "z": 39
+  },
+  {
+    "id": "zombie_villager",
+    "section": "Mobs",
+    "x": 57,
+    "z": 39
+  },
+  {
+    "id": "zombified_piglin",
+    "section": "Mobs",
+    "x": 63,
+    "z": 39
+  },
+  {
+    "id": "oak_boat",
+    "section": "Vehicles",
+    "x": 69,
+    "z": 39
+  },
+  {
+    "id": "oak_chest_boat",
+    "section": "Vehicles",
+    "x": 75,
+    "z": 39
+  },
+  {
+    "id": "spruce_boat",
+    "section": "Vehicles",
+    "x": 3,
+    "z": 45
+  },
+  {
+    "id": "spruce_chest_boat",
+    "section": "Vehicles",
+    "x": 9,
+    "z": 45
+  },
+  {
+    "id": "birch_boat",
+    "section": "Vehicles",
+    "x": 15,
+    "z": 45
+  },
+  {
+    "id": "birch_chest_boat",
+    "section": "Vehicles",
+    "x": 21,
+    "z": 45
+  },
+  {
+    "id": "jungle_boat",
+    "section": "Vehicles",
+    "x": 27,
+    "z": 45
+  },
+  {
+    "id": "jungle_chest_boat",
+    "section": "Vehicles",
+    "x": 33,
+    "z": 45
+  },
+  {
+    "id": "acacia_boat",
+    "section": "Vehicles",
+    "x": 39,
+    "z": 45
+  },
+  {
+    "id": "acacia_chest_boat",
+    "section": "Vehicles",
+    "x": 45,
+    "z": 45
+  },
+  {
+    "id": "cherry_boat",
+    "section": "Vehicles",
+    "x": 51,
+    "z": 45
+  },
+  {
+    "id": "cherry_chest_boat",
+    "section": "Vehicles",
+    "x": 57,
+    "z": 45
+  },
+  {
+    "id": "dark_oak_boat",
+    "section": "Vehicles",
+    "x": 63,
+    "z": 45
+  },
+  {
+    "id": "dark_oak_chest_boat",
+    "section": "Vehicles",
+    "x": 69,
+    "z": 45
+  },
+  {
+    "id": "mangrove_boat",
+    "section": "Vehicles",
+    "x": 75,
+    "z": 45
+  },
+  {
+    "id": "mangrove_chest_boat",
+    "section": "Vehicles",
+    "x": 3,
+    "z": 51
+  },
+  {
+    "id": "pale_oak_boat",
+    "section": "Vehicles",
+    "x": 9,
+    "z": 51
+  },
+  {
+    "id": "pale_oak_chest_boat",
+    "section": "Vehicles",
+    "x": 15,
+    "z": 51
+  },
+  {
+    "id": "bamboo_raft",
+    "section": "Vehicles",
+    "x": 21,
+    "z": 51
+  },
+  {
+    "id": "bamboo_chest_raft",
+    "section": "Vehicles",
+    "x": 27,
+    "z": 51
+  },
+  {
+    "id": "minecart",
+    "section": "Vehicles",
+    "x": 33,
+    "z": 51
+  },
+  {
+    "id": "chest_minecart",
+    "section": "Vehicles",
+    "x": 39,
+    "z": 51
+  },
+  {
+    "id": "hopper_minecart",
+    "section": "Vehicles",
+    "x": 45,
+    "z": 51
+  },
+  {
+    "id": "furnace_minecart",
+    "section": "Vehicles",
+    "x": 51,
+    "z": 51
+  },
+  {
+    "id": "tnt_minecart",
+    "section": "Vehicles",
+    "x": 57,
+    "z": 51
+  },
+  {
+    "id": "command_block_minecart",
+    "section": "Vehicles",
+    "x": 63,
+    "z": 51
+  },
+  {
+    "id": "spawner_minecart",
+    "section": "Vehicles",
+    "x": 69,
+    "z": 51
+  },
+  {
+    "id": "armor_stand",
+    "section": "Displays",
+    "x": 75,
+    "z": 51
+  },
+  {
+    "id": "item_frame",
+    "section": "Displays",
+    "x": 3,
+    "z": 57
+  },
+  {
+    "id": "glow_item_frame",
+    "section": "Displays",
+    "x": 9,
+    "z": 57
+  },
+  {
+    "id": "painting",
+    "section": "Displays",
+    "x": 15,
+    "z": 57
+  },
+  {
+    "id": "item",
+    "section": "Displays",
+    "x": 21,
+    "z": 57
+  },
+  {
+    "id": "block_display",
+    "section": "Displays",
+    "x": 27,
+    "z": 57
+  },
+  {
+    "id": "item_display",
+    "section": "Displays",
+    "x": 33,
+    "z": 57
+  },
+  {
+    "id": "text_display",
+    "section": "Displays",
+    "x": 39,
+    "z": 57
+  },
+  {
+    "id": "arrow",
+    "section": "Projectiles",
+    "x": 45,
+    "z": 57
+  },
+  {
+    "id": "spectral_arrow",
+    "section": "Projectiles",
+    "x": 51,
+    "z": 57
+  },
+  {
+    "id": "trident",
+    "section": "Projectiles",
+    "x": 57,
+    "z": 57
+  },
+  {
+    "id": "snowball",
+    "section": "Projectiles",
+    "x": 63,
+    "z": 57
+  },
+  {
+    "id": "egg",
+    "section": "Projectiles",
+    "x": 69,
+    "z": 57
+  },
+  {
+    "id": "ender_pearl",
+    "section": "Projectiles",
+    "x": 75,
+    "z": 57
+  },
+  {
+    "id": "eye_of_ender",
+    "section": "Projectiles",
+    "x": 3,
+    "z": 63
+  },
+  {
+    "id": "experience_bottle",
+    "section": "Projectiles",
+    "x": 9,
+    "z": 63
+  },
+  {
+    "id": "splash_potion",
+    "section": "Projectiles",
+    "x": 15,
+    "z": 63
+  },
+  {
+    "id": "lingering_potion",
+    "section": "Projectiles",
+    "x": 21,
+    "z": 63
+  },
+  {
+    "id": "fireball",
+    "section": "Projectiles",
+    "x": 27,
+    "z": 63
+  },
+  {
+    "id": "small_fireball",
+    "section": "Projectiles",
+    "x": 33,
+    "z": 63
+  },
+  {
+    "id": "dragon_fireball",
+    "section": "Projectiles",
+    "x": 39,
+    "z": 63
+  },
+  {
+    "id": "firework_rocket",
+    "section": "Projectiles",
+    "x": 45,
+    "z": 63
+  },
+  {
+    "id": "wither_skull",
+    "section": "Projectiles",
+    "x": 51,
+    "z": 63
+  },
+  {
+    "id": "wind_charge",
+    "section": "Projectiles",
+    "x": 57,
+    "z": 63
+  },
+  {
+    "id": "breeze_wind_charge",
+    "section": "Projectiles",
+    "x": 63,
+    "z": 63
+  },
+  {
+    "id": "shulker_bullet",
+    "section": "Projectiles",
+    "x": 69,
+    "z": 63
+  },
+  {
+    "id": "llama_spit",
+    "section": "Projectiles",
+    "x": 75,
+    "z": 63
+  },
+  {
+    "id": "falling_block",
+    "section": "Other",
+    "x": 3,
+    "z": 69
+  },
+  {
+    "id": "tnt",
+    "section": "Other",
+    "x": 9,
+    "z": 69
+  },
+  {
+    "id": "experience_orb",
+    "section": "Other",
+    "x": 15,
+    "z": 69
+  },
+  {
+    "id": "end_crystal",
+    "section": "Other",
+    "x": 21,
+    "z": 69
+  },
+  {
+    "id": "evoker_fangs",
+    "section": "Other",
+    "x": 27,
+    "z": 69
+  },
+  {
+    "id": "leash_knot",
+    "section": "Other",
+    "x": 33,
+    "z": 69
+  },
+  {
+    "id": "fishing_bobber",
+    "section": "Other",
+    "x": 39,
+    "z": 69
+  },
+  {
+    "id": "lightning_bolt",
+    "section": "Other",
+    "x": 45,
+    "z": 69
+  },
+  {
+    "id": "player",
+    "section": "Other",
+    "x": 51,
+    "z": 69
+  },
+  {
+    "id": "giant",
+    "section": "Other",
+    "x": 57,
+    "z": 69
+  },
+  {
+    "id": "illusioner",
+    "section": "Other",
+    "x": 63,
+    "z": 69
+  },
+  {
+    "id": "minecart",
+    "label": "Villager in minecart",
+    "section": "Variants",
+    "x": 69,
+    "z": 69
+  },
+  {
+    "id": "pig",
+    "label": "Baby pig",
+    "section": "Variants",
+    "x": 75,
+    "z": 69
+  },
+  {
+    "id": "creeper",
+    "label": "Charged creeper",
+    "section": "Variants",
+    "x": 3,
+    "z": 75
+  },
+  {
+    "id": "zombie",
+    "label": "Armored zombie",
+    "section": "Variants",
+    "x": 9,
+    "z": 75
+  },
+  {
+    "id": "armor_stand",
+    "label": "Posed stand",
+    "section": "Variants",
+    "x": 15,
+    "z": 75
+  }
+]

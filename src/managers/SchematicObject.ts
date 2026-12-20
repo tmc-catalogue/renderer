@@ -1,5 +1,6 @@
 // managers/SchematicObject.ts
 import * as THREE from "three";
+import { SchematicEntities } from "../meshing/SchematicEntities";
 import {
 	SchematicWrapper,
 	IoTypeWrapper,
@@ -999,6 +1000,8 @@ export class SchematicObject extends EventEmitter {
 		});
 	}
 
+	private entityAssets?: SchematicEntities;
+
 	private async buildMeshes(): Promise<void> {
 		if (!this.visible || this.disposed) {
 			return;
@@ -1064,6 +1067,26 @@ export class SchematicObject extends EventEmitter {
 				}
 			} catch (error) {
 				console.warn("[SchematicObject] sign build failed", error);
+			}
+		}
+		if (!this.disposed && wrapper?.get_entities) {
+			try {
+				const records = wrapper.get_entities();
+				if (records?.length) {
+					this.entityAssets = new SchematicEntities({
+						block: (state) => this.worldMeshBuilder.getBlockModel(state),
+						texture: (path) => this.schematicRenderer.cubane.getAssetLoader().getTexture(path),
+					});
+					const entities = await this.entityAssets.build(
+						records,
+						this.getMeshRenderingBounds(),
+						() => this.disposed
+					);
+					this.applyPropertiesToObjects(entities);
+					for (const entity of entities) this.group.add(entity);
+				}
+			} catch (error) {
+				console.warn("[SchematicObject] entity build failed", error);
 			}
 		}
 		if (this.disposed) {
@@ -2894,6 +2917,8 @@ export class SchematicObject extends EventEmitter {
 
 	/** Release meshes and GPU-owned tables, including detached progressive batches. */
 	private clearBuiltMeshes(): void {
+		this.entityAssets?.dispose();
+		this.entityAssets = undefined;
 		this.disposeRenderingBoundsHelper();
 		const roots = new Set<THREE.Object3D>([...this.meshes, ...this.group.children]);
 		for (const objects of this.chunkMeshes?.values() ?? [])
