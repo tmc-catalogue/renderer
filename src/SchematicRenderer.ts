@@ -1,10 +1,9 @@
 import initializeNucleationWasm from "nucleation";
-// The wasm blob, inlined at build time (vite.config's wasmInlinePlugin turns the
-// import into a base64 data URL). Feeding it to init() explicitly bypasses
-// nucleation's default `new URL('nucleation_bg.wasm', import.meta.url)` fetch,
-// which 404s under consumer bundlers (Vite dev prebundling mangles the URL) —
-// reported by a real consumer install. Async-chunked so the main bundle stays lean.
-// (loaded via dynamic import at init time so it lands in its own chunk)
+// nucleation's own .wasm file is tried first (streamed compile, cached compiled code).
+// The inlined copy (vite.config's wasmInlinePlugin turns the import into a base64 data
+// URL, in its own async chunk) is the fallback for consumer bundlers where nucleation's
+// `new URL('nucleation_bg.wasm', import.meta.url)` 404s (Vite dev prebundling mangles it).
+import { initNucleation } from "./utils/nucleationWasm";
 
 import * as THREE from "three";
 import { CameraManager } from "./managers/CameraManager";
@@ -305,11 +304,16 @@ export class SchematicRenderer {
 			showProgress("Loading assets...", 0.15);
 			const wasmReady = SchematicRenderer.isNucleationInitialized
 				? Promise.resolve()
-				: import("../node_modules/nucleation/nucleation_bg.wasm")
-						.then((m) => initializeNucleationWasm((m as { default: string }).default))
-						.then(() => {
-							SchematicRenderer.isNucleationInitialized = true;
-						});
+				: initNucleation(
+						initializeNucleationWasm as (input?: unknown) => Promise<unknown>,
+						() =>
+							import("../node_modules/nucleation/nucleation_bg.wasm").then(
+								(m) => (m as { default: string }).default
+							),
+						this.options.nucleationWasmUrl
+					).then(() => {
+						SchematicRenderer.isNucleationInitialized = true;
+					});
 			const packsReady = this.options.context
 				? Promise.resolve()
 				: this.initializeResourcePacks(defaultResourcePacks);

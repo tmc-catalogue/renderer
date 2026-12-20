@@ -276,6 +276,14 @@ export interface SchematicRendererOptions {
 	 * @default true
 	 */
 	instanceEntities?: boolean;
+	/**
+	 * Where nucleation's WebAssembly comes from. By default the renderer loads
+	 * nucleation's own nucleation_bg.wasm file, which the browser compiles while it
+	 * downloads and caches compiled; if that fails it falls back to a copy inlined in
+	 * the bundle. Pass a URL to serve the file from elsewhere, or false to always use
+	 * the inlined copy (the behaviour before this option existed).
+	 */
+	nucleationWasmUrl?: string | URL | false;
 	// Global toggles for enabling/disabling functionalities
 	enableInteraction?: boolean;
 	enableDragAndDrop?: boolean;
