@@ -19,7 +19,16 @@ import {
 	ViewController,
 	type ViewMode,
 } from "./viewer/ViewController";
-import { countMaterialItems, type MaterialItemCount } from "./viewer/MaterialItems";
+import { countMaterialItems, isKnownBlock, type MaterialItemCount } from "./viewer/MaterialItems";
+import {
+	blockStatePropertyKeys,
+	formatBlockState,
+	matchesBlockState,
+	parseBlockState,
+	replacementState,
+	type BlockStateParts,
+} from "./viewer/BlockReplace";
+import { paletteState } from "./meshing/BlockStates";
 import { NavCube } from "./viewer/NavCube";
 
 export type { ViewMode };
@@ -77,6 +86,27 @@ export interface SchematicInfo {
 	regions: string[];
 }
 
+export interface BlockReplaceOptions {
+	/**
+	 * Carry the old block's properties over (facing, half, waterlogged, ...) where the
+	 * new block uses them. Properties written in the target always win. Default true.
+	 */
+	keepProperties?: boolean;
+	/** Only these blocks (e.g. picked ones) instead of every match in the build. */
+	positions?: ReadonlyArray<{ x: number; y: number; z: number }>;
+	/** Only matches inside this box (inclusive, schematic coordinates). */
+	bounds?: { min: [number, number, number]; max: [number, number, number] };
+}
+
+export interface BlockReplaceResult {
+	/** The state pattern that was matched, normalized, e.g. "minecraft:oak_stairs[half=top]". */
+	from: string;
+	/** The target as given, normalized. Kept properties can make each block's final state richer. */
+	to: string;
+	/** Blocks that changed. */
+	count: number;
+}
+
 export type LayerAxis = "x" | "y" | "z";
 export type LayerDirection = "below" | "above";
 
@@ -122,6 +152,9 @@ const EXPORTERS: Record<SchematicFormat, { method: string; extension: string }> 
 
 const hasWebGPU = (): boolean => typeof navigator !== "undefined" && "gpu" in navigator;
 
+/** Undo steps kept per build; resetReplacements() can always go back to the loaded file. */
+const MAX_REPLACE_UNDO = 32;
+
 const isAir = (id: string | undefined) => !id || /:(cave_|void_)?air$/.test(id);
 
 export class SchematicViewer {
@@ -159,6 +192,10 @@ export class SchematicViewer {
 	private layerBuild = 0;
 	private layerChain: Promise<void> = Promise.resolve();
 	private layerRun?: { gen: number; promise: Promise<void> };
+	private editChain: Promise<unknown> = Promise.resolve();
+	private replaceUndo: { result: BlockReplaceResult; before: Uint8Array }[] = [];
+	private originalSnapshot: Uint8Array | null = null;
+	private viewBuild = 0;
 
 	constructor(
 		private container: HTMLElement,
@@ -332,6 +369,7 @@ export class SchematicViewer {
 			this.observeLayerSource(null);
 			this.pickedEntities = undefined;
 			this.pickedStates = undefined;
+			this.forgetReplacements();
 			this.highlightBlock(null);
 			this.source = null;
 			this.currentUrl = null;
@@ -400,6 +438,7 @@ export class SchematicViewer {
 			this.observeLayerSource(null);
 			this.pickedEntities = undefined;
 			this.pickedStates = undefined;
+			this.forgetReplacements();
 			this.source = null;
 			r.eventEmitter.on("buildProgress", onBuild);
 			r.eventEmitter.on("meshesPreview", onPreview);
@@ -681,7 +720,7 @@ export class SchematicViewer {
 						source === this.source &&
 						(!applied ||
 							applied.wrapper !== source.schematicWrapper ||
-							(this.layers && applied.revision !== source.schematicRevision))
+							applied.revision !== source.schematicRevision)
 					);
 				} finally {
 					if (this.layerRun?.gen === gen) this.layerRun = undefined;
@@ -705,13 +744,27 @@ export class SchematicViewer {
 		const revision = source.schematicRevision;
 		const valid = () => current() && source.schematicWrapper === wrapper;
 		const clip = getLayerClip(source.getTightBounds(true), this.layers);
+		// After an edit to a build on screen with nothing sliced, rebuild the whole view
+		// off-screen too and swap it in when ready, so the build never blinks out. The next
+		// pass rebuilds the hidden source in place and swaps back, so at most two builds
+		// exist at once. A source that was never built still builds in place.
+		const fullView =
+			!clip &&
+			!previous &&
+			source.visible &&
+			source.hasBuiltMeshes &&
+			source.group.visible &&
+			source.hasOutdatedMeshes;
 		let next: any = null;
 		try {
-			if (clip) {
+			if (clip || fullView) {
 				const build = (this.layerBuild ??= 0) + 1;
 				this.layerBuild = build;
-				next = new source.constructor(r, `${source.name} [layers ${build}]`, wrapper, {
-					layerSourceBounds: clip,
+				const label = clip
+					? `layers ${build}`
+					: `view ${(this.viewBuild = (this.viewBuild ?? 0) + 1)}`;
+				next = new source.constructor(r, `${source.name} [${label}]`, wrapper, {
+					layerSourceBounds: clip ?? undefined,
 					rotation: source.group.rotation,
 					scale: source.group.scale,
 					opacity: source.opacity,
@@ -725,9 +778,11 @@ export class SchematicViewer {
 			}
 			if (previous && valid()) await previous.getMeshes();
 			while (valid() && next?.hasOutdatedMeshes) {
-				const updatedClip = getLayerClip(source.getTightBounds(true), this.layers);
-				if (!updatedClip) return;
-				next.setLayerSourceBounds(updatedClip);
+				if (clip) {
+					const updatedClip = getLayerClip(source.getTightBounds(true), this.layers);
+					if (!updatedClip) return;
+					next.setLayerSourceBounds(updatedClip);
+				}
 				await next.refreshOutdatedMeshes();
 			}
 			while (valid() && !next && source.visible && source.hasOutdatedMeshes)
@@ -793,6 +848,206 @@ export class SchematicViewer {
 	/** Inventory items represented by the placed blocks, grouped by item ID. */
 	getMaterialItems(): MaterialItemCount[] {
 		return countMaterialItems(this.getMaterials());
+	}
+
+	/**
+	 * Replace blocks in the loaded build, like Schematic Preview's block swap. `from` is a
+	 * block id or state ("oak_stairs", "minecraft:lever[face=wall]"); a state matches
+	 * every block with that id and those property values. `to` is the new block or state.
+	 * The view rebuilds off-screen and swaps in when ready; materials, picking and
+	 * exports follow the replaced blocks. Undo with undoReplace(), or resetReplacements().
+	 */
+	replaceBlocks(
+		from: string,
+		to: string,
+		options: BlockReplaceOptions = {}
+	): Promise<BlockReplaceResult> {
+		return this.queueEdit(() => this.replaceNow(from, to, options));
+	}
+
+	/** Replace one block (e.g. the picked one) with another block or state. */
+	replaceBlockAt(
+		position: { x: number; y: number; z: number },
+		to: string,
+		options: Omit<BlockReplaceOptions, "positions" | "bounds"> = {}
+	): Promise<BlockReplaceResult> {
+		return this.queueEdit(async () => {
+			const wrapper = this.source?.schematicWrapper;
+			if (!wrapper) throw new Error("no schematic loaded");
+			const { x, y, z } = position;
+			const state = new SchematicBlocks(wrapper).readState(x, y, z);
+			if (!state || isAir(parseBlockState(state).id))
+				return { from: "minecraft:air", to: formatBlockState(parseBlockState(to)), count: 0 };
+			return this.replaceNow(state, to, { ...options, positions: [position] });
+		});
+	}
+
+	private async replaceNow(
+		from: string,
+		to: string,
+		options: BlockReplaceOptions
+	): Promise<BlockReplaceResult> {
+		const source = this.source;
+		const wrapper = source?.schematicWrapper;
+		if (!source || !wrapper) throw new Error("no schematic loaded");
+		const pattern = parseBlockState(from);
+		const target = parseBlockState(to);
+		if (isAir(pattern.id)) throw new Error("air can't be replaced, only replaced with");
+		if (!isAir(target.id) && !isKnownBlock(target.id) && !(await this.blockKeys(target.id)))
+			throw new Error(`unknown block: ${to}`);
+		const result: BlockReplaceResult = {
+			from: formatBlockState(pattern),
+			to: formatBlockState(target),
+			count: 0,
+		};
+
+		const blocks = new SchematicBlocks(wrapper);
+		const matched = new Map<string, BlockStateParts | null>();
+		const match = (state: string | undefined): BlockStateParts | null => {
+			if (!state) return null;
+			let parts = matched.get(state);
+			if (parts === undefined) {
+				try {
+					const parsed = parseBlockState(state);
+					parts = matchesBlockState(pattern, parsed) ? parsed : null;
+				} catch {
+					parts = null; // a state this parser can't read can't match the pattern either
+				}
+				matched.set(state, parts);
+			}
+			return parts;
+		};
+		const { bounds } = options;
+		const inBounds = (x: number, y: number, z: number) =>
+			!bounds ||
+			(x >= bounds.min[0] &&
+				x <= bounds.max[0] &&
+				y >= bounds.min[1] &&
+				y <= bounds.max[1] &&
+				z >= bounds.min[2] &&
+				z <= bounds.max[2]);
+		const cells: [number, number, number, string][] = [];
+		if (options.positions) {
+			const seen = new Set<string>();
+			for (const { x, y, z } of options.positions) {
+				const key = `${x},${y},${z}`;
+				if (seen.has(key) || !inBounds(x, y, z)) continue;
+				seen.add(key);
+				const state = blocks.readState(x, y, z);
+				if (match(state)) cells.push([x, y, z, state!]);
+			}
+		} else {
+			const states = blocks.palette.map((entry) => {
+				const state = paletteState(entry);
+				return match(state) ? state : null;
+			});
+			blocks.forEachBlock((x, y, z, index) => {
+				const state = states[index];
+				if (state && inBounds(x, y, z)) cells.push([x, y, z, state]);
+			});
+		}
+
+		const keep = options.keepProperties ?? true;
+		const keys = (id: string) => this.blockKeys(id);
+		const replacements = new Map<string, string>();
+		for (const state of new Set(cells.map((cell) => cell[3])))
+			replacements.set(state, await replacementState(match(state)!, target, keep, keys));
+		const updates: [[number, number, number], string][] = [];
+		for (const [x, y, z, state] of cells) {
+			const next = replacements.get(state)!;
+			if (next !== state) updates.push([[x, y, z], next]);
+		}
+		result.count = updates.length;
+		if (!updates.length) return result;
+
+		const before: Uint8Array = wrapper.toSnapshot();
+		await source.writeBlockStates(updates);
+		if (this.source !== source) return result;
+		this.originalSnapshot ??= before;
+		const undo = (this.replaceUndo ??= []);
+		undo.push({ result, before });
+		// Keep the reset point; older undo steps go first when the stack gets long.
+		if (undo.length > MAX_REPLACE_UNDO) undo.shift();
+		await this.refreshView();
+		return result;
+	}
+
+	/** Replacements still applied, oldest first (undo steps beyond the limit drop off). */
+	get replacements(): readonly BlockReplaceResult[] {
+		return (this.replaceUndo ?? []).map(({ result }) => result);
+	}
+
+	/** True when the build differs from how it was loaded because of replaceBlocks(). */
+	get hasReplacements(): boolean {
+		return this.originalSnapshot != null;
+	}
+
+	/** Undo the latest replacement. Resolves false when there is nothing to undo. */
+	undoReplace(): Promise<boolean> {
+		return this.queueEdit(async () => {
+			const step = this.replaceUndo?.pop();
+			const source = this.source;
+			if (!step || !source) return false;
+			await source.restoreSnapshot(step.before);
+			if (step.before === this.originalSnapshot) this.originalSnapshot = null;
+			await this.refreshView();
+			return true;
+		});
+	}
+
+	/** Put every replaced block back the way the file was loaded. */
+	resetReplacements(): Promise<boolean> {
+		return this.queueEdit(async () => {
+			const original = this.originalSnapshot;
+			const source = this.source;
+			if (!original || !source) return false;
+			await source.restoreSnapshot(original);
+			this.forgetReplacements();
+			await this.refreshView();
+			return true;
+		});
+	}
+
+	private forgetReplacements(): void {
+		this.replaceUndo = [];
+		this.originalSnapshot = null;
+		this.blockKeyCache?.clear();
+	}
+
+	/** Edits run one at a time, after the current load. */
+	private queueEdit<T>(edit: () => Promise<T>): Promise<T> {
+		const run = Promise.all([this.loadChain, this.editChain])
+			.catch(() => {})
+			.then(edit);
+		this.editChain = run.catch(() => {});
+		return run;
+	}
+
+	/** Rebuild what is shown (layers included) after the blocks changed. */
+	private refreshView(): Promise<void> {
+		return this.queueLayerPass(++this.layerGen);
+	}
+
+	private blockKeyCache?: Map<string, Promise<ReadonlySet<string> | null>>;
+
+	/** Property names a block's blockstate uses in the active resource packs. */
+	private blockKeys(id: string): Promise<ReadonlySet<string> | null> {
+		const cache = (this.blockKeyCache ??= new Map());
+		let keys = cache.get(id);
+		if (!keys) {
+			keys = (async () => {
+				try {
+					const loader = (this.renderer as any)?.cubane?.getAssetLoader?.();
+					const definition = await loader?.getBlockState?.(id);
+					if (!definition || (!definition.variants && !definition.multipart)) return null;
+					return blockStatePropertyKeys(definition);
+				} catch {
+					return null;
+				}
+			})();
+			cache.set(id, keys);
+		}
+		return keys;
 	}
 
 	getInfo(): SchematicInfo | null {
@@ -1012,6 +1267,7 @@ export class SchematicViewer {
 		this.observeLayerSource(null);
 		this.pickedEntities = undefined;
 		this.pickedStates = undefined;
+		this.forgetReplacements();
 		this.ro?.disconnect();
 		this.view?.dispose();
 		this.flySpeedListeners.clear();

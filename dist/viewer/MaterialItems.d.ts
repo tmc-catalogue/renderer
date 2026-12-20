@@ -16,4 +16,11 @@ export declare function countMaterialItems(blockCounts: readonly {
     id: string;
     count: number;
 }[]): MaterialItemCount[];
+/** Every block id the bundled Minecraft metadata knows (air variants left out), by display name. */
+export declare function listBlocks(): readonly {
+    id: string;
+    name: string;
+}[];
+/** True when the bundled metadata lists the block id. */
+export declare function isKnownBlock(id: string): boolean;
 //# sourceMappingURL=MaterialItems.d.ts.map

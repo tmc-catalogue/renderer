@@ -53,6 +53,32 @@ export interface SchematicInfo {
     uniqueBlocks: number;
     regions: string[];
 }
+export interface BlockReplaceOptions {
+    /**
+     * Carry the old block's properties over (facing, half, waterlogged, ...) where the
+     * new block uses them. Properties written in the target always win. Default true.
+     */
+    keepProperties?: boolean;
+    /** Only these blocks (e.g. picked ones) instead of every match in the build. */
+    positions?: ReadonlyArray<{
+        x: number;
+        y: number;
+        z: number;
+    }>;
+    /** Only matches inside this box (inclusive, schematic coordinates). */
+    bounds?: {
+        min: [number, number, number];
+        max: [number, number, number];
+    };
+}
+export interface BlockReplaceResult {
+    /** The state pattern that was matched, normalized, e.g. "minecraft:oak_stairs[half=top]". */
+    from: string;
+    /** The target as given, normalized. Kept properties can make each block's final state richer. */
+    to: string;
+    /** Blocks that changed. */
+    count: number;
+}
 export type LayerAxis = "x" | "y" | "z";
 export type LayerDirection = "below" | "above";
 export interface LayerView {
@@ -95,6 +121,10 @@ export declare class SchematicViewer {
     private layerBuild;
     private layerChain;
     private layerRun?;
+    private editChain;
+    private replaceUndo;
+    private originalSnapshot;
+    private viewBuild;
     constructor(container: HTMLElement, options?: SchematicViewerOptions);
     private resolveMode;
     /** Create the canvas + renderer. Resolves when ready to load. */
@@ -173,6 +203,37 @@ export declare class SchematicViewer {
     getMaterials(): MaterialCount[];
     /** Inventory items represented by the placed blocks, grouped by item ID. */
     getMaterialItems(): MaterialItemCount[];
+    /**
+     * Replace blocks in the loaded build, like Schematic Preview's block swap. `from` is a
+     * block id or state ("oak_stairs", "minecraft:lever[face=wall]"); a state matches
+     * every block with that id and those property values. `to` is the new block or state.
+     * The view rebuilds off-screen and swaps in when ready; materials, picking and
+     * exports follow the replaced blocks. Undo with undoReplace(), or resetReplacements().
+     */
+    replaceBlocks(from: string, to: string, options?: BlockReplaceOptions): Promise<BlockReplaceResult>;
+    /** Replace one block (e.g. the picked one) with another block or state. */
+    replaceBlockAt(position: {
+        x: number;
+        y: number;
+        z: number;
+    }, to: string, options?: Omit<BlockReplaceOptions, "positions" | "bounds">): Promise<BlockReplaceResult>;
+    private replaceNow;
+    /** Replacements still applied, oldest first (undo steps beyond the limit drop off). */
+    get replacements(): readonly BlockReplaceResult[];
+    /** True when the build differs from how it was loaded because of replaceBlocks(). */
+    get hasReplacements(): boolean;
+    /** Undo the latest replacement. Resolves false when there is nothing to undo. */
+    undoReplace(): Promise<boolean>;
+    /** Put every replaced block back the way the file was loaded. */
+    resetReplacements(): Promise<boolean>;
+    private forgetReplacements;
+    /** Edits run one at a time, after the current load. */
+    private queueEdit;
+    /** Rebuild what is shown (layers included) after the blocks changed. */
+    private refreshView;
+    private blockKeyCache?;
+    /** Property names a block's blockstate uses in the active resource packs. */
+    private blockKeys;
     getInfo(): SchematicInfo | null;
     /**
      * The block under a viewport point (client coordinates). Steps the view ray through

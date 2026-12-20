@@ -56,10 +56,25 @@
 			.pop.open { display: flex; }
 			#layerslider { width: 180px; accent-color: #34d399; }
 			#layerlbl { font-size: 11px; color: var(--dim); min-width: 52px; text-align: right; }
+			#replacepanel { position: absolute; z-index: 951; top: 56px; right: 14px; width: 290px; display: none; flex-direction: column; gap: 8px;
+				background: #171a23e6; border: 1px solid var(--line); border-radius: 10px; padding: 12px; backdrop-filter: blur(10px); font-size: 12px; }
+			#replacepanel.open { display: flex; }
+			#replacepanel h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--text); letter-spacing: .03em; }
+			#replacepanel label { display: flex; flex-direction: column; gap: 3px; color: var(--dim); font-size: 11px; }
+			#replacepanel label.row { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 12px; }
+			#replacepanel select, #replacepanel input[type=text] { background: #12151d; border: 1px solid var(--line); color: var(--text);
+				border-radius: 7px; padding: 5px 8px; font-size: 12px; outline: none; width: 100%; }
+			#replacepanel .actions { display: flex; gap: 6px; }
+			#replacepanel .actions .btn:first-child { flex: 1; background: #133a2c; border-color: #2f6b52; color: #c8f7e4; }
+			#replacepanel .btn:disabled { opacity: .45; cursor: default; }
+			#rep-msg { color: var(--dim); font-size: 11px; min-height: 15px; }
+			#rep-msg.error { color: #f87171; }
+			#rep-log { margin: 0; padding-left: 16px; color: var(--dim); font-size: 11px; max-height: 120px; overflow: auto; }
+			#rep-log:empty { display: none; }
 	</style>
-		<script type="module" crossorigin src="./assets/viewer-7dd5c50c.js"></script>
-		<link rel="modulepreload" crossorigin href="./assets/SchematicRenderer-b59b10b1.js">
-		<link rel="modulepreload" crossorigin href="./assets/viewer-f2c31004.js">
+		<script type="module" crossorigin src="./assets/viewer-88c4cd06.js"></script>
+		<link rel="modulepreload" crossorigin href="./assets/SchematicRenderer-6f500fb1.js">
+		<link rel="modulepreload" crossorigin href="./assets/viewer-e39ab65c.js">
 	</head>
 		<body>
 		<div id="app">
@@ -99,6 +114,10 @@
 					<button class="ibtn" id="btn-layer" title="Layer mode">
 						<svg viewBox="0 0 24 24"><path d="M12 3 2 8l10 5 10-5zM2 13l10 5 10-5"/></svg><span>All</span>
 					</button>
+					<span class="vsep"></span>
+					<button class="ibtn" id="btn-replace" title="Replace blocks">
+						<svg viewBox="0 0 24 24"><path d="M4 7h11l-3-3M20 17H9l3 3"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/></svg><span>Replace</span>
+					</button>
 				</div>
 				<div id="speedpop" class="pop">
 					<span style="font-size:11px;color:#7d8598">fly speed</span>
@@ -109,6 +128,26 @@
 					<button class="ibtn" id="btn-layer-all">All layers</button>
 					<input type="range" id="layerslider" min="0" max="63" value="63" />
 					<span id="layerlbl">63 / 63</span>
+				</div>
+				<div id="replacepanel">
+					<h2>Replace blocks</h2>
+					<label>Replace
+						<select id="rep-from"></select>
+					</label>
+					<label>With
+						<input type="text" id="rep-to" list="rep-blocks" placeholder="block id, e.g. spruce_stairs" spellcheck="false" autocomplete="off" />
+					</label>
+					<datalist id="rep-blocks"></datalist>
+					<label class="row"><input type="checkbox" id="rep-keep" checked /> Keep rotation and other properties</label>
+					<label class="row"><input type="radio" name="rep-scope" id="rep-all" checked /> Every matching block</label>
+					<label class="row"><input type="radio" name="rep-scope" id="rep-one" disabled /> <span id="rep-one-lbl">Only the clicked block (click one)</span></label>
+					<div class="actions">
+						<button class="btn" id="rep-go">Replace</button>
+						<button class="btn" id="rep-undo" disabled>Undo</button>
+						<button class="btn" id="rep-reset" disabled>Reset</button>
+					</div>
+					<div id="rep-msg"></div>
+					<ol id="rep-log"></ol>
 				</div>
 				<div id="hint">drag rotate · wheel zoom · right-drag pan</div>
 			</div>
