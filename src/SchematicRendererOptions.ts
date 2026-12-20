@@ -267,6 +267,15 @@ export interface SchematicRendererOptions {
 	gamma?: number;
 	chunkSideLength?: number; // Length of each chunk side in blocks
 	meshBuildingMode?: MeshBuildingMode; // How meshes are built
+	/**
+	 * Draw repeated entity parts (every boat hull, minecart, item frame…) as one
+	 * instanced draw per part instead of one draw per entity. Entities then no longer
+	 * appear as separate objects in the scene; each batch lists its instances' ids in
+	 * `userData.entityIds`. Set to false to keep one object per entity.
+	 *
+	 * @default true
+	 */
+	instanceEntities?: boolean;
 	// Global toggles for enabling/disabling functionalities
 	enableInteraction?: boolean;
 	enableDragAndDrop?: boolean;
@@ -357,6 +366,7 @@ export const DEFAULT_OPTIONS: SchematicRendererOptions = {
 	gamma: 0.5,
 	chunkSideLength: 16, // Default chunk side length in blocks
 	meshBuildingMode: "batched", // Default mesh building mode
+	instanceEntities: true,
 	showCameraPathVisualization: false,
 	enableAutoOrbit: false,
 	autoOrbitDuration: 10,

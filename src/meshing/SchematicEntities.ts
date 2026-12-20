@@ -77,6 +77,7 @@ function poseStand(model: THREE.Object3D, data: Data) {
 export class SchematicEntities {
 	private models = new Map<string, THREE.Object3D>();
 	private sprites = new Map<string, THREE.Mesh>();
+	private paintings = new Map<string, THREE.Mesh>();
 	private textures = new Set<THREE.Texture>();
 	constructor(private assets: Assets) {}
 	dispose() {
@@ -86,6 +87,9 @@ export class SchematicEntities {
 		}
 		this.textures.clear();
 		this.packMaps.clear();
+		this.variants.clear();
+		this.frameParts.clear();
+		this.paintings.clear();
 		this.models.clear();
 		this.sprites.clear();
 	}
@@ -130,21 +134,32 @@ export class SchematicEntities {
 		return mesh;
 	}
 
-	private async frame(group: THREE.Group, data: Data, glow: boolean) {
-		orientFrame(group, data);
-		if (!data.Invisible) {
+	// Frame boards are identical for every frame of a kind, so build them once.
+	private frameParts = new Map<boolean, THREE.Mesh[]>();
+	private framePieces(glow: boolean) {
+		let parts = this.frameParts.get(glow);
+		if (!parts) {
 			const wood = new THREE.MeshLambertMaterial({ color: glow ? 0xffce70 : 0xae7645 });
 			const back = new THREE.MeshLambertMaterial({ color: glow ? 0xd8954c : 0x77432a });
 			const panel = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.75, 1 / 32), back);
 			panel.position.z = -1 / 64;
-			group.add(panel);
+			const horizontal = new THREE.BoxGeometry(0.875, 1 / 16, 1 / 16);
+			const vertical = new THREE.BoxGeometry(1 / 16, 0.75, 1 / 16);
+			parts = [panel];
 			for (const sign of [-1, 1]) {
-				const h = new THREE.Mesh(new THREE.BoxGeometry(0.875, 1 / 16, 1 / 16), wood);
-				const v = new THREE.Mesh(new THREE.BoxGeometry(1 / 16, 0.75, 1 / 16), wood);
+				const h = new THREE.Mesh(horizontal, wood);
+				const v = new THREE.Mesh(vertical, wood);
 				h.position.y = v.position.x = (sign * 13) / 32;
-				group.add(h, v);
+				parts.push(h, v);
 			}
+			this.frameParts.set(glow, parts);
 		}
+		return parts.map((part) => part.clone());
+	}
+
+	private async frame(group: THREE.Group, data: Data, glow: boolean) {
+		orientFrame(group, data);
+		if (!data.Invisible) group.add(...this.framePieces(glow));
 		const icon = await this.item(data.Item ?? data.item, glow);
 		if (icon) {
 			icon.scale.setScalar(0.625);
@@ -224,9 +239,23 @@ export class SchematicEntities {
 		}
 		model.traverse((part) => {
 			if (!(part instanceof THREE.Mesh)) return;
-			part.material = part.material.clone();
-			part.material.map = map;
+			part.material = this.variant(part.material, "skin:" + path, (m) => (m.map = map));
 		});
+	}
+
+	// One copy per (template material, change) keeps every reskinned or dyed entity on
+	// the same material as its siblings, so their parts can be drawn instanced.
+	private variants = new Map<THREE.Material, Map<string, THREE.Material>>();
+	private variant<M extends THREE.Material>(source: M, key: string, change: (copy: M) => void): M {
+		let byKey = this.variants.get(source);
+		if (!byKey) this.variants.set(source, (byKey = new Map()));
+		let copy = byKey.get(key) as M | undefined;
+		if (!copy) {
+			copy = source.clone() as M;
+			change(copy);
+			byKey.set(key, copy);
+		}
+		return copy;
 	}
 
 	private async equipment(body: THREE.Object3D, data: Data) {
@@ -328,16 +357,19 @@ export class SchematicEntities {
 			orientFrame(group, data);
 			const variant = vanillaId(data.variant ?? data.Motive?.toLowerCase());
 			if (!variant) return;
-			const map = await this.assets.texture("painting/" + variant);
-			group.add(
-				new THREE.Mesh(
+			let painting = this.paintings.get(variant);
+			if (!painting) {
+				const map = await this.assets.texture("painting/" + variant);
+				painting = new THREE.Mesh(
 					new THREE.PlaneGeometry(
 						(map.image as HTMLImageElement).width / 16,
 						(map.image as HTMLImageElement).height / 16
 					),
 					new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide })
-				)
-			);
+				);
+				this.paintings.set(variant, painting);
+			}
+			group.add(painting.clone());
 			return;
 		}
 		if (["block_display", "item_display", "text_display"].includes(id)) {
@@ -498,11 +530,10 @@ export class SchematicEntities {
 						0xf9fffe, 0xf9801d, 0xc74ebd, 0x3ab3da, 0xfed83d, 0x80c71f, 0xf38baa, 0x474f52,
 						0x9d9d97, 0x169c9c, 0x8932b8, 0x3c44aa, 0x835432, 0x5e7c16, 0xb02e26, 0x1d1d21,
 					];
+					const dye = dyes[data.Color & 15];
 					part.traverse((mesh) => {
-						if (mesh instanceof THREE.Mesh) {
-							mesh.material = mesh.material.clone();
-							mesh.material.color.setHex(dyes[data.Color & 15]);
-						}
+						if (mesh instanceof THREE.Mesh)
+							mesh.material = this.variant(mesh.material, "dye:" + dye, (m) => m.color.setHex(dye));
 					});
 				}
 				body.add(part);

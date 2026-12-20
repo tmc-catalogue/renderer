@@ -1,6 +1,7 @@
 // managers/SchematicObject.ts
 import * as THREE from "three";
 import { SchematicEntities } from "../meshing/SchematicEntities";
+import { instanceEntityMeshes, type EntityInstancingStats } from "../meshing/EntityInstancing";
 import {
 	SchematicWrapper,
 	IoTypeWrapper,
@@ -1001,6 +1002,8 @@ export class SchematicObject extends EventEmitter {
 	}
 
 	private entityAssets?: SchematicEntities;
+	/** Draw counts for the last entity build, when entity instancing ran. */
+	public entityInstancingStats?: EntityInstancingStats;
 
 	private async buildMeshes(): Promise<void> {
 		if (!this.visible || this.disposed) {
@@ -1077,11 +1080,17 @@ export class SchematicObject extends EventEmitter {
 						block: (state) => this.worldMeshBuilder.getBlockModel(state),
 						texture: (path) => this.schematicRenderer.cubane.getAssetLoader().getTexture(path),
 					});
-					const entities = await this.entityAssets.build(
+					const built = await this.entityAssets.build(
 						records,
 						this.getMeshRenderingBounds(),
 						() => this.disposed
 					);
+					let entities: THREE.Object3D[] = built;
+					if (this.schematicRenderer.options.instanceEntities !== false) {
+						const instanced = instanceEntityMeshes(built);
+						entities = instanced.objects;
+						this.entityInstancingStats = instanced.stats;
+					}
 					this.applyPropertiesToObjects(entities);
 					for (const entity of entities) this.group.add(entity);
 				}

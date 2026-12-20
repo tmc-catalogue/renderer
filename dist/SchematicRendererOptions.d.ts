@@ -211,6 +211,15 @@ export interface SchematicRendererOptions {
     gamma?: number;
     chunkSideLength?: number;
     meshBuildingMode?: MeshBuildingMode;
+    /**
+     * Draw repeated entity parts (every boat hull, minecart, item frame…) as one
+     * instanced draw per part instead of one draw per entity. Entities then no longer
+     * appear as separate objects in the scene; each batch lists its instances' ids in
+     * `userData.entityIds`. Set to false to keep one object per entity.
+     *
+     * @default true
+     */
+    instanceEntities?: boolean;
     enableInteraction?: boolean;
     enableDragAndDrop?: boolean;
     enableGizmos?: boolean;

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { type EntityInstancingStats } from "../meshing/EntityInstancing";
 import { SchematicWrapper, DefinitionRegionWrapper, SortStrategyWrapper } from "../nucleationExports";
 import { EventEmitter } from "events";
 import { SchematicRenderer } from "../SchematicRenderer";
@@ -199,6 +200,8 @@ export declare class SchematicObject extends EventEmitter {
         animations?: THREE.AnimationClip[];
     }): Promise<void>;
     private entityAssets?;
+    /** Draw counts for the last entity build, when entity instancing ran. */
+    entityInstancingStats?: EntityInstancingStats;
     private buildMeshes;
     /** Workers and palette tables belong to a renderer, not a schematic. Keep
      * different palettes from changing the worker's active template mid-build. */

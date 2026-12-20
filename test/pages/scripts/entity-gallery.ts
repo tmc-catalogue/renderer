@@ -12,6 +12,8 @@ const viewer = createSchematicViewer(el("mount"), {
 	grid: false,
 	navCube: false,
 	background: 0x172229,
+	// The gallery shows and frames one entity at a time, so it needs one object per entity.
+	rendererOptions: { instanceEntities: false },
 });
 const label = (i: number) =>
 	entries[i].label ?? entries[i].id.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
