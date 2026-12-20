@@ -102,7 +102,7 @@ describe("schematic entities", () => {
 		expect(new THREE.Vector3(1, 0, 0).applyMatrix4(group.matrix).y).toBeCloseTo(1);
 	});
 	it("shares item textures within one build and releases them exactly once", async () => {
-		const texture = new THREE.Texture();
+		const texture = new THREE.Texture(document.createElement("img"));
 		const dispose = vi.spyOn(texture, "dispose");
 		const load = vi.spyOn(THREE.TextureLoader.prototype, "loadAsync").mockResolvedValue(texture);
 		try {
