@@ -106,3 +106,18 @@ export function countMaterialItems(
 		})
 		.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
 }
+
+let blockList: { id: string; name: string }[] | undefined;
+
+/** Every block id the bundled Minecraft metadata knows (air variants left out), by display name. */
+export function listBlocks(): readonly { id: string; name: string }[] {
+	return (blockList ??= Object.entries(blocks)
+		.filter(([key]) => !/^(cave_|void_)?air$/.test(key))
+		.map(([key, [name]]) => ({ id: `minecraft:${key}`, name }))
+		.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)));
+}
+
+/** True when the bundled metadata lists the block id. */
+export function isKnownBlock(id: string): boolean {
+	return id.startsWith("minecraft:") && lookup(blocks, minecraftKey(id)) !== undefined;
+}

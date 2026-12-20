@@ -1,0 +1,291 @@
+import { EventEmitter } from "node:events";
+import * as THREE from "three";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import init, { SchematicWrapper } from "nucleation";
+import { SchematicObject } from "../managers/SchematicObject";
+import type { SchematicRenderer } from "../SchematicRenderer";
+import { SchematicBlocks } from "../meshing/SchematicBlocks";
+import { SchematicViewer } from "../viewer";
+
+vi.unmock("nucleation");
+vi.mock("../workers/MeshBuilder.worker?worker&inline", () => ({ default: class {} }));
+vi.mock("../workers/MeshBuilderWasm.worker?worker&inline", () => ({ default: class {} }));
+
+const wrappers: SchematicWrapper[] = [];
+const objects: SchematicObject[] = [];
+
+beforeAll(async () => {
+	await init();
+});
+
+afterEach(async () => {
+	await Promise.all(objects.splice(0).map((object) => object.dispose()));
+	for (const wrapper of wrappers.splice(0)) wrapper.free();
+	vi.restoreAllMocks();
+});
+
+function wrapper() {
+	const handle = new SchematicWrapper();
+	wrappers.push(handle);
+	return handle;
+}
+
+const definitions: Record<string, unknown> = {
+	oak_stairs: { variants: { "facing=east,half=top,shape=straight": {} } },
+	spruce_stairs: { variants: { "facing=east,half=top,shape=straight": {} } },
+	oak_planks: { variants: { "": {} } },
+	chest: { variants: { "facing=north,type=single": {} } },
+	barrel: { variants: { "facing=up,open=false": {} } },
+};
+
+function scene() {
+	const schematics = new Map<string, SchematicObject>();
+	const rendererStub = {
+		eventEmitter: new EventEmitter(),
+		worldMeshBuilder: {
+			precomputePaletteGeometries: vi.fn(),
+			processChunksBatched: vi.fn(async () => []),
+			buildSignMeshes: vi.fn(async () => []),
+		},
+		cubane: {
+			getAssetLoader: () => ({
+				getFluidTextures: () => ({}),
+				getBlockState: async (id: string) => definitions[id.replace(/^minecraft:/, "")] ?? {},
+			}),
+		},
+		options: { chunkSideLength: 16, meshBuildingMode: "batched" },
+		invalidate: vi.fn(),
+		schematicManager: {
+			getAllSchematics: () => [...schematics.values()],
+			getSchematic: (name: string) => schematics.get(name),
+			addSchematic: (object: SchematicObject) => {
+				schematics.set(object.name, object);
+				objects.push(object);
+			},
+			removeSchematic: async (name: string) => {
+				await schematics.get(name)?.dispose();
+				schematics.delete(name);
+			},
+		},
+		sceneManager: {
+			add: vi.fn(),
+			scene: new THREE.Scene(),
+			schematicRenderer: {
+				options: {},
+				invalidate: vi.fn(),
+				schematicManager: { getSchematic: (name: string) => schematics.get(name) },
+			},
+		},
+	};
+	const renderer = rendererStub as unknown as SchematicRenderer;
+	return { renderer, schematics };
+}
+
+async function open(schematic: SchematicWrapper) {
+	const { renderer, schematics } = scene();
+	const source = new SchematicObject(renderer, "build", schematic, { visible: false });
+	schematics.set("build", source);
+	objects.push(source);
+	source.visible = true;
+	await source.updateMesh();
+	const viewer = Object.assign(Object.create(SchematicViewer.prototype), {
+		renderer,
+		source,
+		layerGen: 0,
+		layerChain: Promise.resolve(),
+		loadChain: Promise.resolve(),
+	}) as SchematicViewer;
+	return { viewer, source, schematics };
+}
+
+const state = (schematic: SchematicWrapper, x: number, y: number, z: number) =>
+	new SchematicBlocks(schematic).readState(x, y, z);
+const count = (viewer: SchematicViewer, id: string) =>
+	viewer.getMaterials().find((material) => material.id === id)?.count ?? 0;
+
+function stairsBuild() {
+	const schematic = wrapper();
+	for (let x = 0; x < 4; x++) schematic.set_block(x, 0, 0, "minecraft:stone");
+	schematic.set_block_from_string(
+		0,
+		1,
+		0,
+		"minecraft:oak_stairs[facing=east,half=top,shape=straight,waterlogged=true]"
+	);
+	schematic.set_block_from_string(
+		1,
+		1,
+		0,
+		"minecraft:oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]"
+	);
+	return schematic;
+}
+
+describe("SchematicViewer.replaceBlocks", () => {
+	it("replaces every match, follows in materials and swaps in a fresh view", async () => {
+		const schematic = stairsBuild();
+		const { viewer, source, schematics } = await open(schematic);
+		const items = viewer.getMaterialItems();
+		expect(items.find(({ id }) => id === "minecraft:stone")?.count).toBe(4);
+
+		const rebuild = vi.spyOn(source, "refreshOutdatedMeshes");
+		const result = await viewer.replaceBlocks("stone", "minecraft:dirt");
+		expect(result).toEqual({ from: "minecraft:stone", to: "minecraft:dirt", count: 4 });
+		expect(state(schematic, 2, 0, 0)).toBe("minecraft:dirt");
+		expect(count(viewer, "minecraft:stone")).toBe(0);
+		expect(count(viewer, "minecraft:dirt")).toBe(4);
+		expect(viewer.getMaterialItems().find(({ id }) => id === "minecraft:dirt")?.count).toBe(4);
+		// the source kept its old meshes on screen until the copy was ready
+		expect(rebuild).not.toHaveBeenCalled();
+		const view = (viewer as any).slice as SchematicObject;
+		expect(view).not.toBeNull();
+		expect(view.schematicWrapper).toBe(schematic);
+		expect(view.hasOutdatedMeshes).toBe(false);
+		expect(view.group.visible).toBe(true);
+		expect(source.group.visible).toBe(false);
+		expect(viewer.replacements).toEqual([result]);
+		expect(viewer.hasReplacements).toBe(true);
+
+		// the next edit rebuilds the hidden source and swaps back, dropping the copy
+		await viewer.replaceBlocks("dirt", "gold_block");
+		expect((viewer as any).slice).toBeNull();
+		expect(source.group.visible).toBe(true);
+		expect(source.hasOutdatedMeshes).toBe(false);
+		expect(schematics.has(view.name)).toBe(false);
+		expect(count(viewer, "minecraft:gold_block")).toBe(4);
+	});
+
+	it("matches block states and carries properties over", async () => {
+		const schematic = stairsBuild();
+		const { viewer } = await open(schematic);
+
+		const top = await viewer.replaceBlocks("oak_stairs[half=top]", "spruce_stairs");
+		expect(top.count).toBe(1);
+		expect(state(schematic, 0, 1, 0)).toBe(
+			"minecraft:spruce_stairs[facing=east,half=top,shape=straight,waterlogged=true]"
+		);
+		expect(state(schematic, 1, 1, 0)).toMatch(/^minecraft:oak_stairs\[/);
+
+		await viewer.replaceBlocks("oak_stairs", "oak_planks");
+		expect(state(schematic, 1, 1, 0)).toBe("minecraft:oak_planks");
+
+		await viewer.replaceBlocks("spruce_stairs", "oak_stairs[half=bottom]", {
+			keepProperties: false,
+		});
+		expect(state(schematic, 0, 1, 0)).toBe("minecraft:oak_stairs[half=bottom]");
+	});
+
+	it("limits replacement to picked positions or a box", async () => {
+		const schematic = stairsBuild();
+		const { viewer } = await open(schematic);
+
+		const one = await viewer.replaceBlockAt({ x: 3, y: 0, z: 0 }, "diamond_block");
+		expect(one).toEqual({ from: "minecraft:stone", to: "minecraft:diamond_block", count: 1 });
+		expect(count(viewer, "minecraft:stone")).toBe(3);
+
+		const picked = await viewer.replaceBlocks("stone", "glass", {
+			positions: [
+				{ x: 0, y: 0, z: 0 },
+				{ x: 0, y: 0, z: 0 },
+				{ x: 3, y: 0, z: 0 },
+			],
+		});
+		expect(picked.count).toBe(1);
+
+		const boxed = await viewer.replaceBlocks("stone", "glass", {
+			bounds: { min: [2, 0, 0], max: [2, 5, 5] },
+		});
+		expect(boxed.count).toBe(1);
+		expect(state(schematic, 1, 0, 0)).toBe("minecraft:stone");
+		expect(await viewer.replaceBlockAt({ x: 9, y: 9, z: 9 }, "glass")).toMatchObject({
+			count: 0,
+		});
+	});
+
+	it("undoes, resets and restores block entity data", async () => {
+		const schematic = stairsBuild();
+		schematic.setBlockWithNbt(3, 1, 0, "minecraft:chest[facing=north,type=single]", {
+			CustomName: '"loot"',
+		});
+		const { viewer } = await open(schematic);
+
+		await viewer.replaceBlocks("chest", "barrel");
+		expect(state(schematic, 3, 1, 0)).toBe("minecraft:barrel[facing=north]");
+		expect(schematic.get_block_entity(3, 1, 0)).toBeFalsy();
+		await viewer.replaceBlocks("stone", "dirt");
+		expect(viewer.replacements.map(({ to }) => to)).toEqual(["minecraft:barrel", "minecraft:dirt"]);
+
+		expect(await viewer.undoReplace()).toBe(true);
+		expect(count(viewer, "minecraft:stone")).toBe(4);
+		expect(viewer.replacements).toHaveLength(1);
+		expect(viewer.hasReplacements).toBe(true);
+
+		await viewer.replaceBlocks("stone", "glass");
+		expect(await viewer.resetReplacements()).toBe(true);
+		expect(state(schematic, 3, 1, 0)).toBe("minecraft:chest[facing=north,type=single]");
+		expect(schematic.get_block_entity(3, 1, 0)?.nbt?.CustomName).toBe('"loot"');
+		expect(count(viewer, "minecraft:stone")).toBe(4);
+		expect(count(viewer, "minecraft:glass")).toBe(0);
+		expect(viewer.replacements).toEqual([]);
+		expect(viewer.hasReplacements).toBe(false);
+		expect(await viewer.undoReplace()).toBe(false);
+		expect(await viewer.resetReplacements()).toBe(false);
+
+		// undoing back to the loaded file clears the reset point too
+		await viewer.replaceBlocks("stone", "glass");
+		await viewer.undoReplace();
+		expect(viewer.hasReplacements).toBe(false);
+	});
+
+	it("replaces blocks in every region of a multi-region build", async () => {
+		const original = wrapper();
+		original.set_block(0, 0, 0, "minecraft:stone");
+		original.set_block_in_region("upper", 1, 2, 0, "minecraft:stone");
+		original.set_block_in_region("upper", 2, 2, 0, "minecraft:gold_block");
+		const schematic = wrapper();
+		schematic.from_litematic(original.to_litematic());
+		const { viewer } = await open(schematic);
+
+		expect((await viewer.replaceBlocks("stone", "dirt")).count).toBe(2);
+		expect(count(viewer, "minecraft:dirt")).toBe(2);
+		expect(count(viewer, "minecraft:gold_block")).toBe(1);
+		const exported = wrapper();
+		const { blob } = viewer.exportAs("litematic");
+		exported.from_litematic(new Uint8Array(await blob.arrayBuffer()));
+		expect(state(exported, 1, 2, 0)).toBe("minecraft:dirt");
+	});
+
+	it("keeps a layer view and rebuilds only the visible layers", async () => {
+		const schematic = stairsBuild();
+		const { viewer, source } = await open(schematic);
+		await viewer.setLayerView({ top: 0, single: true });
+		const layer = (viewer as any).slice as SchematicObject;
+		expect(layer.getMeshRenderingBounds().max.y).toBe(1);
+
+		await viewer.replaceBlocks("stone", "dirt");
+		const next = (viewer as any).slice as SchematicObject;
+		expect(next).not.toBe(layer);
+		expect(next.getMeshRenderingBounds().max.y).toBe(1);
+		expect(next.hasOutdatedMeshes).toBe(false);
+		expect(viewer.layerView).toEqual({ top: 0, single: true });
+		expect(source.group.visible).toBe(false);
+
+		await viewer.setLayerView(null);
+		expect(source.group.visible).toBe(true);
+		expect(source.hasOutdatedMeshes).toBe(false);
+	});
+
+	it("refuses unknown blocks and air as the block to replace", async () => {
+		const { viewer } = await open(stairsBuild());
+		await expect(viewer.replaceBlocks("stone", "stnoe")).rejects.toThrow(/unknown block/);
+		await expect(viewer.replaceBlocks("air", "stone")).rejects.toThrow(/air/);
+		await expect(viewer.replaceBlocks("stone[", "dirt")).rejects.toThrow(/not a block state/);
+		// air as the target removes blocks
+		expect((await viewer.replaceBlocks("stone", "air")).count).toBe(4);
+		expect(count(viewer, "minecraft:stone")).toBe(0);
+		// a failed edit doesn't block later ones
+		expect((await viewer.replaceBlocks("oak_stairs", "oak_planks")).count).toBe(2);
+		expect(await viewer.replaceBlocks("bedrock", "dirt")).toMatchObject({ count: 0 });
+		expect(viewer.replacements).toHaveLength(2);
+	});
+});

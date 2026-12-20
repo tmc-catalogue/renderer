@@ -1,7 +1,9 @@
 // viewer-page.ts — standalone viewer UI on the embeddable SchematicViewer API.
 // Top URL bar, floating toolbar, and layer controls.
 import * as THREE from "three";
-import { createSchematicViewer, SchematicViewer, ViewerMode } from "../../../src/viewer";
+import { createSchematicViewer, SchematicViewer, ViewerMode, type PickedBlock } from "../../../src/viewer";
+import { getBlockDisplay, listBlocks } from "../../../src/viewer/MaterialItems";
+import { SchematicBlocks } from "../../../src/meshing/SchematicBlocks";
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 const viewerEl = $("viewer");
@@ -81,6 +83,7 @@ async function load(url: string) {
 		const v = await ensureViewer();
 		await v.load(url);
 		setupLayers();
+		resetReplacePanel();
 	} catch {
 		/* status already shown via onError */
 	}
@@ -95,7 +98,9 @@ function syncModeButtons() {
 
 function currentSchematic(): any {
 	const r = viewer?.raw as any;
-	return r?.schematicManager?.schematics?.values?.().next?.()?.value;
+	// after a block replacement a rebuilt copy can be the one on screen (same blocks)
+	const all: any[] = [...(r?.schematicManager?.schematics?.values?.() ?? [])];
+	return all.find((so) => so.group?.visible) ?? all[0];
 }
 
 function setupLayers() {
@@ -135,7 +140,7 @@ const deFlyTrap = () => {
 	const cm = (viewer?.raw as any)?.cameraManager;
 	if (cm?.flyControls?.isLocked) cm.flyControls.unlock();
 };
-for (const id of ["btn-orbit", "btn-fps", "btn-gpu", "btn-cpu", "btn-speed", "btn-layer", "btn-grid", "btn-shot", "btn-load"]) {
+for (const id of ["btn-orbit", "btn-fps", "btn-gpu", "btn-cpu", "btn-speed", "btn-layer", "btn-grid", "btn-shot", "btn-load", "btn-replace"]) {
 	$(id).addEventListener("pointerdown", deFlyTrap);
 }
 $("btn-orbit").addEventListener("click", () => {
@@ -435,6 +440,151 @@ viewerEl.addEventListener("click", (ev) => {
 	const name = (gb(hit[0], hit[1], hit[2]) || "block").replace("minecraft:", "").split("[")[0];
 	fileEl.textContent = `${name} @ ${hit[0]}, ${hit[1]}, ${hit[2]}`;
 	lastPickToast = Date.now();
+});
+
+// ---------- Replace blocks (SchematicViewer.replaceBlocks) ----------
+const replacePanel = $("replacepanel");
+const repFrom = $("rep-from") as HTMLSelectElement;
+const repTo = $("rep-to") as HTMLInputElement;
+const repKeep = $("rep-keep") as HTMLInputElement;
+const repAll = $("rep-all") as HTMLInputElement;
+const repOne = $("rep-one") as HTMLInputElement;
+const repMsg = $("rep-msg");
+const repLog = $("rep-log");
+let picked: PickedBlock | null = null;
+let replacing = false;
+
+const blockList = $("rep-blocks");
+for (const { id, name } of listBlocks()) {
+	const option = document.createElement("option");
+	option.value = id.replace(/^minecraft:/, "");
+	option.label = name;
+	blockList.appendChild(option);
+}
+
+const shortState = (state: string) => state.replace(/^minecraft:/, "");
+function replaceMessage(text: string, error = false) {
+	repMsg.textContent = text;
+	repMsg.className = error ? "error" : "";
+}
+
+function fillReplaceSources() {
+	const keep = repFrom.value;
+	repFrom.replaceChildren();
+	if (picked) {
+		const option = new Option(`Clicked: ${shortState(picked.state)}`, picked.state);
+		repFrom.add(option);
+	}
+	for (const { id, count } of viewer?.getMaterials() ?? []) {
+		repFrom.add(new Option(`${getBlockDisplay(id).name} (${count})`, id));
+	}
+	if ([...repFrom.options].some((option) => option.value === keep)) repFrom.value = keep;
+}
+
+function syncReplaceButtons() {
+	$("rep-go").toggleAttribute("disabled", replacing || !repFrom.value || !repTo.value.trim());
+	$("rep-undo").toggleAttribute("disabled", replacing || !viewer?.replacements.length);
+	$("rep-reset").toggleAttribute("disabled", replacing || !viewer?.hasReplacements);
+	repLog.replaceChildren(
+		...(viewer?.replacements ?? []).map(({ from, to, count }) => {
+			const item = document.createElement("li");
+			item.textContent = `${shortState(from)} → ${shortState(to)} (${count})`;
+			return item;
+		})
+	);
+}
+
+function setPicked(block: PickedBlock | null) {
+	picked = block;
+	repOne.disabled = !block;
+	$("rep-one-lbl").textContent = block
+		? `Only the clicked block at ${block.position.x}, ${block.position.y}, ${block.position.z}`
+		: "Only the clicked block (click one)";
+	if (!block) repAll.checked = true;
+	fillReplaceSources();
+	if (block) repFrom.value = block.state;
+	syncReplaceButtons();
+}
+
+function resetReplacePanel() {
+	setPicked(null);
+	replaceMessage("");
+}
+
+async function runReplace(action: () => Promise<string>) {
+	if (!viewer || replacing) return;
+	replacing = true;
+	syncReplaceButtons();
+	replaceMessage("rebuilding…");
+	try {
+		replaceMessage(await action());
+	} catch (error) {
+		replaceMessage(String((error as Error)?.message ?? error), true);
+	} finally {
+		replacing = false;
+		if (picked) {
+			// the clicked block may have changed; read it again and keep it outlined
+			const { x, y, z } = picked.position;
+			const wrapper = currentSchematic()?.schematicWrapper;
+			const state = wrapper && new SchematicBlocks(wrapper).readState(x, y, z);
+			if (state && !/:(cave_|void_)?air$/.test(state)) {
+				picked = { ...picked, state, id: state.split("[")[0] };
+				viewer.highlightBlock(picked.position);
+			} else setPicked(null);
+		}
+		fillReplaceSources();
+		syncReplaceButtons();
+	}
+}
+
+$("btn-replace").addEventListener("click", () => {
+	const open = replacePanel.classList.toggle("open");
+	$("btn-replace").classList.toggle("active", open);
+	if (open) {
+		fillReplaceSources();
+		syncReplaceButtons();
+		if (!repTo.value) repTo.focus();
+	} else viewer?.highlightBlock(null);
+});
+repTo.addEventListener("input", syncReplaceButtons);
+repFrom.addEventListener("change", () => {
+	if (picked && repFrom.value !== picked.state) repAll.checked = true;
+	syncReplaceButtons();
+});
+repTo.addEventListener("keydown", (e) => {
+	if ((e as KeyboardEvent).key === "Enter") $("rep-go").click();
+});
+$("rep-go").addEventListener("click", () =>
+	runReplace(async () => {
+		const to = repTo.value.trim();
+		const keepProperties = repKeep.checked;
+		const result =
+			repOne.checked && picked
+				? await viewer!.replaceBlockAt(picked.position, to, { keepProperties })
+				: await viewer!.replaceBlocks(repFrom.value, to, { keepProperties });
+		return result.count
+			? `Replaced ${result.count} block${result.count === 1 ? "" : "s"}.`
+			: "Nothing matched, so nothing changed.";
+	})
+);
+$("rep-undo").addEventListener("click", () =>
+	runReplace(async () => ((await viewer!.undoReplace()) ? "Undid the last replacement." : "Nothing to undo."))
+);
+$("rep-reset").addEventListener("click", () =>
+	runReplace(async () => ((await viewer!.resetReplacements()) ? "Back to the loaded file." : "Nothing to reset."))
+);
+// While the panel is open, a click picks the block to replace (registered after the
+// outline handler above, so this outline replaces that one).
+viewerEl.addEventListener("click", (ev) => {
+	if (!viewer || !replacePanel.classList.contains("open")) return;
+	const cv = viewerEl.querySelector("canvas");
+	if (ev.target !== cv) return;
+	if (!pickDown || Math.hypot(ev.clientX - pickDown.x, ev.clientY - pickDown.y) > 4) return;
+	const block = viewer.pickBlock(ev.clientX, ev.clientY);
+	clearSelection();
+	viewer.highlightBlock(block?.position ?? null);
+	setPicked(block);
+	if (block) repOne.checked = true;
 });
 
 // drag & drop

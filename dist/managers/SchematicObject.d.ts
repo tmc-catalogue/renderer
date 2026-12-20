@@ -463,6 +463,14 @@ export declare class SchematicObject extends EventEmitter {
     compileInsign(): any;
     private enqueueEdit;
     setBlock(position: THREE.Vector3 | number[], blockType: string): Promise<void>;
+    /**
+     * Write block states at source coordinates without rebuilding meshes. Block entity
+     * data is dropped where the block id changes. Callers present the change themselves,
+     * e.g. by building a fresh copy off-screen (see SchematicViewer.replaceBlocks).
+     */
+    writeBlockStates(updates: ReadonlyArray<readonly [BlockCoordinates, string]>): Promise<void>;
+    /** Put back a copy taken with schematicWrapper.toSnapshot(), without rebuilding meshes. */
+    restoreSnapshot(snapshot: Uint8Array): Promise<void>;
     setBlocks(blocks: [THREE.Vector3 | number[], string][]): Promise<void>;
     copyRegionFromSchematic(sourceSchematicName: string, sourceMin?: THREE.Vector3 | number[], sourceMax?: THREE.Vector3 | number[], targetPosition?: THREE.Vector3 | number[], excludeBlocks?: string[], rebuild?: boolean): Promise<void>;
     /** Set when the current build came from the GPU path (enables hide-and-rebuild;

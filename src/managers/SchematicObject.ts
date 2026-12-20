@@ -3493,6 +3493,29 @@ export class SchematicObject extends EventEmitter {
 		return this.setBlocks([[position, blockType]]);
 	}
 
+	/**
+	 * Write block states at source coordinates without rebuilding meshes. Block entity
+	 * data is dropped where the block id changes. Callers present the change themselves,
+	 * e.g. by building a fresh copy off-screen (see SchematicViewer.replaceBlocks).
+	 */
+	public writeBlockStates(
+		updates: ReadonlyArray<readonly [BlockCoordinates, string]>
+	): Promise<void> {
+		return this.enqueueEdit(async () => {
+			if (!updates.length) return;
+			writeRegionalBlocks(this.schematicWrapper, updates);
+			this.markSchematicChanged();
+		});
+	}
+
+	/** Put back a copy taken with schematicWrapper.toSnapshot(), without rebuilding meshes. */
+	public restoreSnapshot(snapshot: Uint8Array): Promise<void> {
+		return this.enqueueEdit(async () => {
+			this.schematicWrapper.fromSnapshot(snapshot);
+			this.markSchematicChanged();
+		});
+	}
+
 	public async setBlocks(blocks: [THREE.Vector3 | number[], string][]): Promise<void> {
 		if (!blocks.length) return;
 		const requested = blocks.map(
