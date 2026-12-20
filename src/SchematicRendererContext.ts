@@ -1,6 +1,10 @@
 import * as THREE from "three";
 import { Cubane } from "./cubane/Cubane";
-import { ResourcePackManager, DefaultPackCallback } from "./managers/ResourcePackManager";
+import {
+	ResourcePackManager,
+	DefaultPackCallback,
+	DefaultPackSource,
+} from "./managers/ResourcePackManager";
 import MeshBuilderWorker from "./workers/MeshBuilder.worker?worker&inline";
 import MeshBuilderWasmWorker from "./workers/MeshBuilderWasm.worker?worker&inline";
 import { getClampedPixelRatio } from "./utils/pixelRatio";
@@ -124,7 +128,7 @@ export class SchematicRendererContext {
 	 * the renderers that will share it.
 	 */
 	public static async create(
-		defaultResourcePacks: Record<string, DefaultPackCallback> = {},
+		defaultResourcePacks: Record<string, DefaultPackCallback | DefaultPackSource> = {},
 		options: SchematicRendererContextOptions = {}
 	): Promise<SchematicRendererContext> {
 		const cubane = new Cubane({ showUnknownBlocks: options.showUnknownBlocks });

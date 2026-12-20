@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { Cubane } from "./cubane/Cubane";
-import { ResourcePackManager, DefaultPackCallback } from "./managers/ResourcePackManager";
+import { ResourcePackManager, DefaultPackCallback, DefaultPackSource } from "./managers/ResourcePackManager";
 export interface SchematicRendererContextOptions {
     /** Render unknown blocks as a purple placeholder (defaults to false). */
     showUnknownBlocks?: boolean;
@@ -62,7 +62,7 @@ export declare class SchematicRendererContext {
      * resource packs, and builds the atlas once. Await this before constructing
      * the renderers that will share it.
      */
-    static create(defaultResourcePacks?: Record<string, DefaultPackCallback>, options?: SchematicRendererContextOptions): Promise<SchematicRendererContext>;
+    static create(defaultResourcePacks?: Record<string, DefaultPackCallback | DefaultPackSource>, options?: SchematicRendererContextOptions): Promise<SchematicRendererContext>;
     /** Register a renderer so pack changes can invalidate it. */
     attachRenderer(renderer: {
         invalidate(): void;

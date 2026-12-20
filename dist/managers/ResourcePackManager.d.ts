@@ -1,6 +1,15 @@
 import { ResourcePackInfo, PackFetchOptions, PackValidationResult, PackConfig, AssetConflict, PackMemoryUsage, PackEventType, PackEventHandler, ResourcePackOptions } from "../types/resourcePack";
 export type DefaultPackCallback = () => Promise<Blob>;
 /**
+ * A default pack with its place in the stack. Lower priority numbers sit on top, so a
+ * pack meant to override vanilla (priority 0) takes a negative one. The priority is
+ * only applied when the pack is first added; a stored pack keeps the user's order.
+ */
+export interface DefaultPackSource {
+    load: DefaultPackCallback;
+    priority?: number;
+}
+/**
  * Enhanced Resource Pack Manager with full Cubane-style API
  */
 export declare class ResourcePackManager {
@@ -218,7 +227,7 @@ export declare class ResourcePackManager {
     /**
      * Get resource pack blobs for loading into Cubane (legacy compatibility)
      */
-    getResourcePackBlobs(defaultPacks?: Record<string, DefaultPackCallback>): Promise<Blob[]>;
+    getResourcePackBlobs(defaultPacks?: Record<string, DefaultPackCallback | DefaultPackSource>): Promise<Blob[]>;
     /**
      * Clear all packs (legacy compatibility)
      */

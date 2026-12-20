@@ -8,7 +8,7 @@ import { HighlightManager } from "./managers/HighlightManager";
 import { SchematicManager } from "./managers/SchematicManager";
 import { WorldMeshBuilder } from "./WorldMeshBuilder";
 import { EventEmitter } from "events";
-import { DefaultPackCallback } from "./managers/ResourcePackManager";
+import { DefaultPackCallback, DefaultPackSource } from "./managers/ResourcePackManager";
 import { ResourcePackManagerProxy } from "./managers/ResourcePackManagerProxy";
 import { SidebarManager } from "./ui/sidebar/SidebarManager";
 import { SlicerOverlay, type SlicerOverlayOptions } from "./ui/SlicerOverlay";
@@ -71,7 +71,7 @@ export declare class SchematicRenderer {
     private static isNucleationInitialized;
     constructor(canvas: HTMLCanvasElement, schematicData?: {
         [key: string]: () => Promise<ArrayBuffer>;
-    }, defaultResourcePacks?: Record<string, DefaultPackCallback>, options?: SchematicRendererOptions);
+    }, defaultResourcePacks?: Record<string, DefaultPackCallback | DefaultPackSource>, options?: SchematicRendererOptions);
     updateCameraPosition(): void;
     /**
      * Sets whether auto-orbit is enabled

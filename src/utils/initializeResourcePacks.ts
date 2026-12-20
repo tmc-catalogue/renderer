@@ -1,5 +1,9 @@
 import type { Cubane } from "../cubane/Cubane";
-import type { DefaultPackCallback, ResourcePackManager } from "../managers/ResourcePackManager";
+import type {
+	DefaultPackCallback,
+	DefaultPackSource,
+	ResourcePackManager,
+} from "../managers/ResourcePackManager";
 
 /** Rebuild in place: mesh builders keep their Cubane reference for their lifetime. */
 export async function reloadEnabledResourcePacks(
@@ -20,7 +24,7 @@ export async function reloadEnabledResourcePacks(
 export async function initializeResourcePacks(
 	cubane: Cubane,
 	manager: ResourcePackManager,
-	defaults: Record<string, DefaultPackCallback> = {}
+	defaults: Record<string, DefaultPackCallback | DefaultPackSource> = {}
 ): Promise<Blob[]> {
 	await Promise.all([cubane.ready(), manager.initPromise]);
 	await manager.getResourcePackBlobs(defaults);

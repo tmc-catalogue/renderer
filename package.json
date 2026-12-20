@@ -37,8 +37,13 @@
 		"./pack.zip": "./dist/pack.zip"
 	},
 	"files": [
-		"dist"
+		"dist",
+		"scripts/split-pack.mjs",
+		"scripts/split-pack-cli.mjs"
 	],
+	"bin": {
+		"schematic-renderer-split-pack": "scripts/split-pack-cli.mjs"
+	},
 	"scripts": {
 		"start": "vite",
 		"dev": "concurrently \"bun run watch-wasm\" \"bun run start\"",

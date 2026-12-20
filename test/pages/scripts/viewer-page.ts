@@ -32,7 +32,11 @@ async function ensureViewer(): Promise<SchematicViewer> {
 		mode: currentMode,
 		controls: "orbit",
 		background: 0x0f1117,
-		vanillaPackUrl: "pack.zip",
+		// Production builds serve the split pack: a smaller core zip, the rest on demand.
+		vanillaPackUrl: import.meta.env.PROD ? "pack-core.zip" : "pack.zip",
+		vanillaPackAssetsUrl: import.meta.env.PROD ? "pack-assets/" : undefined,
+		// Added with vanilla, before the first atlas build, so the atlas is built once.
+		packs: [{ name: "Redstone Tweaks", url: "packs/redstone-tweaks.zip" }],
 		onStatus: (s) => {
 			if (s.phase === "done") { showStatus(""); fileEl.textContent = s.message || ""; }
 			else if (s.phase === "error") showStatus(`error: ${s.message}`, true);
@@ -50,26 +54,6 @@ async function ensureViewer(): Promise<SchematicViewer> {
 	} catch (e) {
 		console.warn("[viewer] inspector enable failed:", e);
 	}
-	// Redstone Tweaks: the pack manager AUTO-RESTORES it (with priority) from its
-	// own IndexedDB cache on every boot — nothing to do here on warm loads. The
-	// old polling loop (12 × 1.5s waiting for the manager) BLOCKED ensureViewer
-	// for 18 seconds before every load — the entire "initializing…" era. Now the
-	// only action is a fire-and-forget COLD-VISIT install that never blocks.
-	(async () => {
-		for (let i = 0; i < 20; i++) {
-			try {
-				const packs = (viewer.raw as any)?.packs;
-				if (packs?.getAllPacks && packs.loadPackFromUrl) {
-					if (packs.getAllPacks().length === 0) continue; // not settled yet
-					if (packs.getAllPacks().some((p: any) => /redstone/i.test(p.name || ""))) return; // restored
-					const id = await packs.loadPackFromUrl("packs/redstone-tweaks.zip", { name: "Redstone Tweaks" });
-					if (id && packs.setPackPriority) await packs.setPackPriority(id, -1);
-					return;
-				}
-			} catch { /* manager not ready */ }
-			await new Promise((res) => setTimeout(res, 1500));
-		}
-	})();
 	syncModeButtons();
 	return viewer;
 }

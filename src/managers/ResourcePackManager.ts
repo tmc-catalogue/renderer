@@ -18,6 +18,16 @@ import {
 export type DefaultPackCallback = () => Promise<Blob>;
 
 /**
+ * A default pack with its place in the stack. Lower priority numbers sit on top, so a
+ * pack meant to override vanilla (priority 0) takes a negative one. The priority is
+ * only applied when the pack is first added; a stored pack keeps the user's order.
+ */
+export interface DefaultPackSource {
+	load: DefaultPackCallback;
+	priority?: number;
+}
+
+/**
  * Generate a unique pack ID
  */
 function generatePackId(): string {
@@ -1263,7 +1273,7 @@ export class ResourcePackManager {
 	 * Get resource pack blobs for loading into Cubane (legacy compatibility)
 	 */
 	public async getResourcePackBlobs(
-		defaultPacks: Record<string, DefaultPackCallback> = {}
+		defaultPacks: Record<string, DefaultPackCallback | DefaultPackSource> = {}
 	): Promise<Blob[]> {
 		await this.ensureDbInitialized();
 
@@ -1271,14 +1281,22 @@ export class ResourcePackManager {
 		// guard cached the default pack forever — replacing pack.zip on the server
 		// never reached warm sessions, so every new-block texture went black for
 		// returning visitors. Unchanged packs cost a conditional request (304/etag).
-		for (const [name, callback] of Object.entries(defaultPacks)) {
+		// Fetch every default pack at once; they are then added in order, so the stack is
+		// complete before the renderer builds its first atlas.
+		const fetched = Object.entries(defaultPacks).map(([name, source]) => {
+			const { load, priority } = typeof source === "function" ? { load: source } : source;
+			const blob = Promise.resolve().then(load);
+			blob.catch(() => {}); // reported below, in order
+			return { name, blob, priority };
+		});
+		for (const { name, blob: download, priority } of fetched) {
 			const existingPack = this.getPackByName(name);
 			try {
-				const blob = await callback();
+				const blob = await download;
 				const newHash = await hashBlob(blob);
 				if (!existingPack) {
 					console.log(`Fetching default pack ${name}`);
-					await this.loadPackFromBlob(blob, name);
+					await this.loadPackFromBlob(blob, name, priority === undefined ? {} : { priority });
 				} else if (existingPack.hash !== newHash) {
 					console.log(
 						`[ResourcePackManager] default pack ${name} changed on the server — replacing (${(existingPack.hash || "").slice(0, 8)} -> ${newHash.slice(0, 8)})`

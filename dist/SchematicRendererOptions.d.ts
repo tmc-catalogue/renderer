@@ -228,6 +228,13 @@ export interface SchematicRendererOptions {
      * the inlined copy (the behaviour before this option existed).
      */
     nucleationWasmUrl?: string | URL | false;
+    /**
+     * Folder of a split vanilla pack's on-demand files (the pack-assets/ folder that
+     * scripts/split-pack.mjs writes beside the smaller pack.zip). Files no loaded pack
+     * has, such as item, painting and GUI textures or unicode font archives, are then
+     * fetched from it one by one when first needed.
+     */
+    vanillaPackAssetsUrl?: string;
     enableInteraction?: boolean;
     enableDragAndDrop?: boolean;
     enableGizmos?: boolean;

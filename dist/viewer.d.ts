@@ -19,6 +19,20 @@ export interface SchematicViewerOptions {
     controls?: ViewerControls;
     /** Optional URL of a vanilla resource pack zip; without it blocks use placeholder textures. */
     vanillaPackUrl?: string;
+    /**
+     * With a split pack (scripts/split-pack.mjs), the URL of its pack-assets/ folder:
+     * vanillaPackUrl then points at the smaller core zip and the rest loads on demand.
+     */
+    vanillaPackAssetsUrl?: string;
+    /**
+     * Resource packs applied over the vanilla pack, the one on top first. They are
+     * fetched with it and added before the first texture atlas is built, so the atlas
+     * is built once for the whole stack. A pack the user already has keeps its place.
+     */
+    packs?: Array<{
+        name: string;
+        url: string;
+    }>;
     /** Scene background color (default 0x0f1117). */
     background?: string | number;
     onStatus?: (status: ViewerStatus) => void;

@@ -8,7 +8,8 @@ const search = el("search") as HTMLInputElement;
 const pick = el("pick") as HTMLSelectElement;
 const viewer = createSchematicViewer(el("mount"), {
 	mode: "cpu",
-	vanillaPackUrl: "./pack.zip",
+	vanillaPackUrl: import.meta.env.PROD ? "./pack-core.zip" : "./pack.zip",
+	vanillaPackAssetsUrl: import.meta.env.PROD ? "./pack-assets/" : undefined,
 	grid: false,
 	navCube: false,
 	background: 0x172229,

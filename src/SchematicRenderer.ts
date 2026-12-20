@@ -4,6 +4,7 @@ import initializeNucleationWasm from "nucleation";
 // URL, in its own async chunk) is the fallback for consumer bundlers where nucleation's
 // `new URL('nucleation_bg.wasm', import.meta.url)` 404s (Vite dev prebundling mangles it).
 import { initNucleation } from "./utils/nucleationWasm";
+import { RemotePackAssets } from "./cubane/RemotePackAssets";
 
 import * as THREE from "three";
 import { CameraManager } from "./managers/CameraManager";
@@ -21,7 +22,11 @@ import {
 	reloadEnabledResourcePacks,
 } from "./utils/initializeResourcePacks";
 import { EventEmitter } from "events";
-import { ResourcePackManager, DefaultPackCallback } from "./managers/ResourcePackManager";
+import {
+	ResourcePackManager,
+	DefaultPackCallback,
+	DefaultPackSource,
+} from "./managers/ResourcePackManager";
 import { ResourcePackManagerProxy } from "./managers/ResourcePackManagerProxy";
 import { SidebarManager } from "./ui/sidebar/SidebarManager";
 import { SlicerOverlay, type SlicerOverlayOptions } from "./ui/SlicerOverlay";
@@ -104,7 +109,7 @@ export class SchematicRenderer {
 	constructor(
 		canvas: HTMLCanvasElement,
 		schematicData: { [key: string]: () => Promise<ArrayBuffer> } = {},
-		defaultResourcePacks: Record<string, DefaultPackCallback> = {},
+		defaultResourcePacks: Record<string, DefaultPackCallback | DefaultPackSource> = {},
 		options: SchematicRendererOptions = {}
 	) {
 		this.canvas = canvas;
@@ -287,7 +292,7 @@ export class SchematicRenderer {
 
 	private async initialize(
 		schematicData: { [key: string]: () => Promise<ArrayBuffer> },
-		defaultResourcePacks: Record<string, DefaultPackCallback>
+		defaultResourcePacks: Record<string, DefaultPackCallback | DefaultPackSource>
 	): Promise<void> {
 		try {
 			// Update progress bar for each initialization step
@@ -317,7 +322,12 @@ export class SchematicRenderer {
 			const packsReady = this.options.context
 				? Promise.resolve()
 				: this.initializeResourcePacks(defaultResourcePacks);
-			await Promise.all([wasmReady, packsReady]);
+			const remoteAssetsReady = this.options.vanillaPackAssetsUrl
+				? RemotePackAssets.load(this.options.vanillaPackAssetsUrl)
+						.then((assets) => this.cubane.getAssetLoader().setRemoteAssets(assets))
+						.catch((error) => console.warn("[SchematicRenderer] pack assets unavailable", error))
+				: Promise.resolve();
+			await Promise.all([wasmReady, packsReady, remoteAssetsReady]);
 			this.resourcePacksInitialized = true;
 			this.updateMissingPackNotice();
 
@@ -629,7 +639,7 @@ export class SchematicRenderer {
 	}
 
 	private async initializeResourcePacks(
-		defaultResourcePacks?: Record<string, DefaultPackCallback>
+		defaultResourcePacks?: Record<string, DefaultPackCallback | DefaultPackSource>
 	): Promise<void> {
 		this.options.resourcePackBlobs = await initializeResourcePacks(
 			this.cubane,
