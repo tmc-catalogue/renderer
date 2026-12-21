@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as THREE from "three";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { initSync, MeshBuilder } from "../wasm/mesh_builder_wasm.js";
 import { buildChunkGeometry, type ChunkResult, type PaletteGeometryData } from "./MeshBuilderCore";
 import { MeshBuilderWorkerRuntime } from "./MeshBuilderWorkerRuntime";
@@ -170,6 +170,62 @@ describe("CPU and actual checked-in WASM mesh parity", () => {
 		} finally {
 			builder.free();
 			partial.dispose();
+		}
+	});
+
+	it("uses the new JS palette after a failed WASM re-upload and recovers on the next upload", async () => {
+		const box = new THREE.BoxGeometry();
+		const postMessage = vi.fn();
+		vi.stubGlobal("self", { postMessage });
+		const send = async (type: string, data = {}) => {
+			postMessage.mockClear();
+			await self.onmessage?.({
+				data: { type, meshContextId: "a", chunkId: "1", ...data },
+			} as MessageEvent);
+			return postMessage.mock.calls[0]?.[0];
+		};
+		const upload = (material: number) =>
+			send("updatePalette", {
+				paletteData: [
+					{
+						index: 1,
+						category: "solid",
+						occlusionFlags: 63,
+						geometries: [geometry("solid", material, box)],
+					},
+				],
+			});
+		const chunk = { blocks: Int32Array.of(0, 0, 0, 1) };
+		try {
+			await import("./MeshBuilderWasm.worker");
+			const dispose = vi.spyOn(WasmChunkEngine.prototype, "dispose");
+			const build = vi.spyOn(WasmChunkEngine.prototype, "build");
+			await upload(1);
+			expect(await send("getBatchEngine")).toMatchObject({ engine: "wasm" });
+
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			vi.spyOn(MeshBuilder.prototype, "update_palette").mockImplementationOnce(() => {
+				throw new Error("Upload failed");
+			});
+			expect(await upload(2)).toMatchObject({ type: "paletteUpdated", count: 1 });
+			expect(dispose).toHaveBeenCalledTimes(1);
+			expect(await send("getBatchEngine")).toMatchObject({ engine: "js" });
+			await send("buildChunkBatched", chunk);
+			const batch = await send("finishBatch");
+			expect(batch.meshes[0].groups[0].materialIndex).toBe(2);
+			expect(build).not.toHaveBeenCalled();
+
+			await upload(3);
+			expect(await send("getBatchEngine")).toMatchObject({ engine: "wasm" });
+			const result = await send("buildChunk", chunk);
+			expect(result.meshes[0].groups[0].materialIndex).toBe(3);
+			expect(build).toHaveBeenCalledTimes(1);
+			expect(build.mock.contexts[0]).not.toBe(dispose.mock.contexts[0]);
+		} finally {
+			await send("disposeContext");
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			box.dispose();
 		}
 	});
 

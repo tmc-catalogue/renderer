@@ -317,6 +317,107 @@ describe("batched mesh scheduling", () => {
 		return transport;
 	}
 
+	it("captures GPU oracle descriptors without any worker copies", async () => {
+		vi.stubGlobal("__gpuOracle", true);
+		vi.stubGlobal("__paletteDump", undefined);
+		vi.stubGlobal("__paletteDescriptors", undefined);
+		try {
+			const builder = createBuilder(async () => box(), 8, true, { meshBuildingMode: "gpu-pull" });
+			await builder.precomputePaletteGeometries([{ name: "stone" }]);
+			expect(builder.isUsingWasmMeshBuilder()).toBe(true);
+			expect(builder.isUsingSharedMemory()).toBe(getSharedMemoryPool().usingSharedMemory());
+			expect(started).not.toHaveBeenCalled();
+			expect(postMessage).not.toHaveBeenCalled();
+			expect(Reflect.get(window, "__paletteDescriptors")).toMatchObject([
+				{ index: 0, category: "solid", geometries: [{ positions: expect.any(Array) }] },
+			]);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it.each(["gpu", "gpu-pull", "batched"] as const)(
+		"copies the %s palette only to workers that need it, including on mode changes",
+		async (meshBuildingMode) => {
+			runBatchWorkers();
+			const options: SchematicRenderer["options"] = { meshBuildingMode };
+			const builder = createBuilder(async () => box(), 8, false, options);
+			const palette = [{ name: "stone" }, { name: "dirt" }];
+			const calls = (type: string) => postMessage.mock.calls.filter(([m]) => m.type === type);
+			await builder.precomputePaletteGeometries(palette);
+			await builder.processChunksBatched([]);
+			expect(started).not.toHaveBeenCalled();
+			expect(postMessage).not.toHaveBeenCalled();
+
+			options.meshBuildingMode = "incremental";
+			await builder.precomputePaletteGeometries(palette);
+			const first = await builder.getChunkGeometries(chunks(1)[0]);
+			expect(first.geometries).toHaveLength(1);
+			expect(calls("updatePalette")).toHaveLength(1);
+			const small = await builder.processChunksBatched(chunks(1));
+			expect(started).toHaveBeenCalledTimes(1);
+			expect(small).toHaveLength(1);
+			expect(calls("updatePalette")).toHaveLength(1);
+			const large = await builder.processChunksBatched(chunks(8));
+			expect(started).toHaveBeenCalledTimes(2);
+			expect(large).toHaveLength(1);
+			expect(calls("updatePalette")).toHaveLength(2);
+			for (const mesh of [...small, ...large]) mesh.geometry.dispose();
+
+			options.meshBuildingMode = "gpu-pull";
+			await builder.precomputePaletteGeometries([]);
+			expect(calls("disposeContext")).toHaveLength(2);
+			expect(calls("updatePalette")).toHaveLength(2);
+			const empty = await builder.getChunkGeometries(chunks(1)[0]);
+			expect(empty.geometries).toEqual([]);
+			expect(calls("updatePalette")).toHaveLength(3);
+			expect(calls("updatePalette")[2][0].paletteData).toEqual([]);
+		}
+	);
+
+	it("grows the GPU fallback pool up to maxWorkers and queues excess requests", async () => {
+		vi.spyOn(performance, "now").mockReturnValue(0);
+		runBatchWorkers();
+		const builder = createBuilder(async () => box(), 3, true, { meshBuildingMode: "gpu" });
+		await builder.precomputePaletteGeometries([]);
+		await builder.processChunksBatched(chunks(1));
+		expect(started).toHaveBeenCalledTimes(1);
+
+		// The batch and chunks compete for every slot. Waiting for a helper would
+		// deadlock if several batches held the entire pool.
+		const batches = Array.from({ length: 4 }, () => builder.processChunksBatched(chunks(8)));
+		const requests = chunks(5).map((chunk) => builder.getChunkGeometries(chunk));
+		await Promise.all([...batches, ...requests]);
+		expect(started).toHaveBeenCalledTimes(3);
+		expect(postMessage.mock.calls.filter(([m]) => m.type === "updatePalette")).toHaveLength(3);
+		expect(postMessage.mock.calls.filter(([m]) => m.type === "buildChunk")).toHaveLength(5);
+		builder.dispose();
+		expect(builder.isUsingWasmMeshBuilder()).toBe(false);
+		for (const [worker] of started.mock.calls) expect(worker.terminate).toHaveBeenCalledOnce();
+	});
+
+	it("returns a lease and retries a palette post if cloning fails", async () => {
+		runBatchWorkers();
+		const builder = createBuilder(async () => box(), 1, false, { meshBuildingMode: "gpu" });
+		await builder.precomputePaletteGeometries([{ name: "stone" }]);
+		postMessage.mockImplementationOnce(() => {
+			throw new Error("clone failed");
+		});
+		await expect(builder.processChunksBatched(chunks(1))).rejects.toThrow("clone failed");
+		const retry = await builder.getChunkGeometries(chunks(1)[0]);
+		expect(retry.geometries).toHaveLength(1);
+		expect(postMessage.mock.calls.filter(([m]) => m.type === "updatePalette")).toHaveLength(2);
+	});
+
+	it("stops a batch if invalidation releases its worker palette", async () => {
+		runBatchWorkers();
+		const builder = createBuilder(async () => box(), 1, false, { meshBuildingMode: "batched" });
+		await builder.precomputePaletteGeometries([{ name: "stone" }]);
+		const batch = builder.processChunksBatched(chunks(2), () => builder.invalidateCache());
+		await expect(batch).rejects.toThrow("Palette changed during batch");
+		expect(postMessage.mock.calls.filter(([m]) => m.type === "buildChunkBatched")).toHaveLength(1);
+	});
+
 	it.each([
 		["wasm", "js"],
 		["js", "wasm"],
@@ -324,13 +425,20 @@ describe("batched mesh scheduling", () => {
 		["js", "js"],
 	])("checks the engines before dispatch (primary %s, helper %s)", async (primary, helper) => {
 		runBatchWorkers([primary, helper]);
-		const builder = createBuilder(async () => box(), 2, true, { meshBuildingMode: "batched" });
+		const builder = createBuilder(async () => box(), 4, true, { meshBuildingMode: "batched" });
 		await builder.precomputePaletteGeometries([]);
+		expect(postMessage).not.toHaveBeenCalled();
 		await builder.processChunksBatched(chunks(12));
+		expect(started).toHaveBeenCalledTimes(2);
 		const workersFor = (type: string) =>
 			postMessage.mock.contexts.filter((_, i) => postMessage.mock.calls[i][0].type === type);
 		const checked = workersFor("getBatchEngine");
 		expect(checked).toHaveLength(2);
+		expect(workersFor("updatePalette")).toEqual(checked);
+		expect(postMessage.mock.calls.slice(0, 2).map(([m]) => m.type)).toEqual([
+			"updatePalette",
+			"updatePalette",
+		]);
 		const active = workersFor("buildChunkBatched");
 		expect(active).toHaveLength(12);
 		expect(new Set(active)).toEqual(new Set(primary === helper ? checked : [checked[0]]));

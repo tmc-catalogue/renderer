@@ -96,9 +96,12 @@ export class WorldMeshBuilder {
 	private readonly meshContextId = `mctx-${WorldMeshBuilder.nextMeshContextId++}`;
 	private nextWorkerRequest = 0;
 	private workers: Worker[] = [];
+	private sharedWorkers = false;
 	private freeWorkers: Worker[] = [];
 	private workerQueue: ((worker: Worker) => void)[] = []; // Queue for waiting tasks
 	private readonly leasedWorkers = new Set<Worker>();
+	// Per meshContextId, even when another builder borrows the same workers.
+	private readonly workersWithPalette = new Set<Worker>();
 	private readonly workerWaiters = new Map<(worker: Worker) => void, (reason: Error) => void>();
 	private disposed = false;
 	private pendingRequests = new Map<
@@ -219,8 +222,13 @@ export class WorldMeshBuilder {
 		return this.useGPUCompute && this.computeMeshBuilder !== null;
 	}
 
+	private shouldPreloadWorkers(): boolean {
+		const mode = this.schematicRenderer.options.meshBuildingMode;
+		return mode !== "gpu" && mode !== "gpu-pull" && mode !== "batched";
+	}
+
 	private initializeWorkers() {
-		if (this.disposed || this.workers.length > 0) return;
+		if (this.disposed || this.sharedMemoryPool) return;
 
 		// Initialize shared memory pool for zero-copy transfers
 		this.sharedMemoryPool = getSharedMemoryPool();
@@ -235,26 +243,30 @@ export class WorldMeshBuilder {
 			// onmessage is (re)bound per acquire in getFreeWorker, since workers are
 			// borrowed exclusively by one builder at a time.
 			this.workers = context.getSharedWorkers(this.maxWorkers, true);
+			this.sharedWorkers = true;
 			this.freeWorkers = context.sharedFreeWorkers;
 			this.workerQueue = context.sharedWorkerQueue;
 			return;
 		}
 
-		for (let i = 0; i < this.maxWorkers; i++) {
-			// Use WASM worker if enabled, otherwise use JavaScript worker
-			const worker = this.useWasmMeshBuilder
-				? new MeshBuilderWasmWorker()
-				: new MeshBuilderWorker();
-			this.workers.push(worker);
-			this.freeWorkers.push(worker);
+		// GPU builds usually need no workers and each batch uses at most two.
+		// Keep startup parallel with asset loading for modes that fan out chunks.
+		if (this.shouldPreloadWorkers()) {
+			while (this.workers.length < this.maxWorkers) this.addPrivateWorker();
 		}
 	}
 
+	private addPrivateWorker(): void {
+		const worker = this.useWasmMeshBuilder ? new MeshBuilderWasmWorker() : new MeshBuilderWorker();
+		this.workers.push(worker);
+		this.freeWorkers.push(worker);
+	}
+
 	/**
-	 * Check if using WASM mesh builder
+	 * Report the configured worker backend even before the first lazy lease.
 	 */
 	public isUsingWasmMeshBuilder(): boolean {
-		return this.useWasmMeshBuilder && this.workers.length > 0;
+		return this.useWasmMeshBuilder && this.sharedMemoryPool !== null && !this.disposed;
 	}
 
 	/**
@@ -477,9 +489,24 @@ export class WorldMeshBuilder {
 	 */
 	public invalidateCache(): void {
 		console.log("[WorldMeshBuilder] Invalidating cache");
+		// The next palette may need fewer workers or none. Drop the old copies
+		// now, including their WASM engines. dispose() already cleans up the pool.
+		if (!this.disposed) {
+			for (const worker of this.workersWithPalette) this.releaseWorkerContext(worker);
+		}
+		this.workersWithPalette.clear();
 		if (this.paletteCache) {
 			this.releasePaletteBlocks(this.paletteCache.blockData);
 			this.paletteCache = null;
+		}
+	}
+
+	private releaseWorkerContext(worker: Worker): void {
+		try {
+			worker.postMessage({ type: "disposeContext", meshContextId: this.meshContextId });
+		} catch (error) {
+			// A failed transport must not prevent cleanup or returning shared leases.
+			console.error("[WorldMeshBuilder] Worker context cleanup failed:", error);
 		}
 	}
 
@@ -797,8 +824,6 @@ export class WorldMeshBuilder {
 				this.initializeWorkers();
 			}
 		}
-		// Batched meshing/fallback always needs a populated worker palette even
-		// when the optional legacy chunk compute path is active.
 		this.initializeWorkers();
 		{
 			try {
@@ -818,14 +843,25 @@ export class WorldMeshBuilder {
 						})),
 					}));
 			} catch {}
-			this.workers.forEach((worker) => {
-				worker.postMessage({
-					type: "updatePalette",
-					paletteData: paletteGeometryData,
-					meshContextId: this.meshContextId,
-				});
-			});
 		}
+		try {
+			if (this.shouldPreloadWorkers()) {
+				for (const worker of this.workers) this.ensureWorkerPalette(worker);
+			}
+		} catch (error) {
+			this.invalidateCache();
+			throw error;
+		}
+	}
+
+	private ensureWorkerPalette(worker: Worker): void {
+		if (this.disposed) throw new Error("Mesh builder disposed");
+		if (this.workersWithPalette.has(worker)) return;
+		const paletteData = this.paletteCache?.paletteGeometryData;
+		if (!paletteData) throw new Error("Palette cache not ready");
+		// Worker messages are FIFO. Mark the copy only after a successful post.
+		worker.postMessage({ type: "updatePalette", paletteData, meshContextId: this.meshContextId });
+		this.workersWithPalette.add(worker);
 	}
 
 	// Helper to acquire a worker. Rebinds onmessage to THIS builder so that, with a
@@ -838,6 +874,8 @@ export class WorldMeshBuilder {
 			worker.onmessage = (event: MessageEvent) => this.handleWorkerMessage(worker, event);
 			return worker;
 		};
+		if (!this.sharedWorkers && !this.freeWorkers.length && this.workers.length < this.maxWorkers)
+			this.addPrivateWorker();
 		if (this.freeWorkers.length > 0) {
 			return bind(this.freeWorkers.pop()!);
 		}
@@ -902,6 +940,7 @@ export class WorldMeshBuilder {
 				meshContextId: this.meshContextId,
 			};
 			try {
+				this.ensureWorkerPalette(worker);
 				if (input && flat) {
 					const sharedInputBuffer = input.writeChunkInput(requestId, flat, ...chunkOrigin);
 					worker.postMessage({ ...message, sharedInputBuffer });
@@ -1083,9 +1122,17 @@ export class WorldMeshBuilder {
 		try {
 			// Never wait for a second lease or take one from a shared pool.
 			// Avoid the extra worker handoff for small groups.
-			const shared = this.useWasmMeshBuilder && this.schematicRenderer.options.context;
-			if (!shared && totalChunks >= MIN_PARALLEL_CHUNKS && this.freeWorkers.length > 0)
+			if (
+				!this.sharedWorkers &&
+				totalChunks >= MIN_PARALLEL_CHUNKS &&
+				(this.freeWorkers.length > 0 || this.workers.length < this.maxWorkers)
+			)
 				helper = await this.getFreeWorker();
+
+			// The WASM engine is created by updatePalette, before getBatchEngine.
+			checkPalette();
+			this.ensureWorkerPalette(primary);
+			if (helper) this.ensureWorkerPalette(helper);
 
 			// WASM initialization can fail independently per worker. Check both
 			// before transferring any inputs so a mismatch can run on the primary.
@@ -2181,14 +2228,12 @@ export class WorldMeshBuilder {
 		// Terminate workers only if we own them. A shared-context pool is owned by
 		// the context (and terminated when it disposes), so a context-backed builder
 		// must not terminate workers still used by sibling renderers.
-		if (!this.schematicRenderer.options.context || !this.useWasmMeshBuilder) {
+		if (!this.sharedWorkers) {
 			this.workers.forEach((w) => w.terminate());
 		} else {
 			// Run context cleanup after earlier messages and before handing the
 			// worker to a sibling. Replies already in flight are context-tagged.
-			this.workers.forEach((w) =>
-				w.postMessage({ type: "disposeContext", meshContextId: this.meshContextId })
-			);
+			for (const worker of this.workers) this.releaseWorkerContext(worker);
 			for (const worker of this.leasedWorkers) this.returnWorker(worker);
 		}
 		this.leasedWorkers.clear();

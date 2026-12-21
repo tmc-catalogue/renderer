@@ -6,6 +6,17 @@ import { WasmChunkEngine } from "./WasmChunkEngine";
 import { buildChunkGeometry } from "./MeshBuilderCore";
 
 const engines = new Map<string, WasmChunkEngine>();
+
+function releaseEngine(id: string) {
+	const engine = engines.get(id);
+	engines.delete(id);
+	try {
+		engine?.dispose();
+	} catch (error) {
+		console.warn("[MeshBuilderWasm] Engine disposal failed", error);
+	}
+}
+
 // Failed initialization remains a usable, protocol-compatible JS fallback.
 let wasmReady = false;
 const initialized = initWasm({ module_or_path: wasmBase64 }).then(
@@ -22,14 +33,18 @@ const runtime = new MeshBuilderWorkerRuntime(
 		engines.get(id)?.build(request, palette) ?? buildChunkGeometry(request, palette),
 	(palette, id) => {
 		if (!wasmReady) return;
-		let engine = engines.get(id);
-		if (!engine) engines.set(id, (engine = new WasmChunkEngine()));
-		engine.update(palette);
+		try {
+			let engine = engines.get(id);
+			if (!engine) engines.set(id, (engine = new WasmChunkEngine()));
+			engine.update(palette);
+		} catch (error) {
+			// The runtime already holds the new JS palette. A failed upload can
+			// leave the WASM engine partially updated, so discard it until the next upload.
+			releaseEngine(id);
+			console.warn("[MeshBuilderWasm] Palette upload failed; using CPU mesher", error);
+		}
 	},
-	(id) => {
-		engines.get(id)?.dispose();
-		engines.delete(id);
-	}
+	releaseEngine
 );
 
 self.onmessage = async (event: MessageEvent) => {
