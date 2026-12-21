@@ -200,6 +200,9 @@ export declare class SchematicObject extends EventEmitter {
         animations?: THREE.AnimationClip[];
     }): Promise<void>;
     private entityAssets?;
+    private entityHitboxes?;
+    /** Toggle the helper without rebuilding terrain, entity models or their instance buffers. */
+    setEntityHitboxesVisible(visible: boolean): void;
     /** Draw counts for the last entity build, when entity instancing ran. */
     entityInstancingStats?: EntityInstancingStats;
     private buildMeshes;

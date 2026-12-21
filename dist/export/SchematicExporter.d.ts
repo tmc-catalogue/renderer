@@ -51,9 +51,9 @@ export declare class SchematicExporter {
      */
     private prepareExportGroup;
     /**
-     * Filter to only visible meshes
+     * Exclude viewer helpers even when exporting hidden objects.
      */
-    private filterVisibleMeshes;
+    private filterExportObjects;
     /**
      * Center the object at origin
      */

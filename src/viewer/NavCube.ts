@@ -23,9 +23,8 @@ const STYLE = `
 .schem-nav-cube .stage.dragging,.schem-nav-cube .stage.dragging :is(.face,.corner){cursor:grabbing}
 .schem-nav-cube .cube{position:absolute;top:50%;left:50%;width:0;height:0;transform-style:preserve-3d}
 .schem-nav-cube .face{position:absolute;left:${-HALF}px;top:${-HALF}px;width:${SIZE}px;height:${SIZE}px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:rgba(40,44,54,.82);border:1px solid rgba(255,255,255,.28);color:rgba(255,255,255,.82);cursor:pointer;backface-visibility:hidden;transition:background .12s}
-.schem-nav-cube .face:hover{background:#fff;color:#20242c}
 .schem-nav-cube .corner{position:absolute;left:-6px;top:-6px;width:12px;height:12px;border-radius:50%;background:rgba(255,255,255,.35);cursor:pointer;transition:background .12s}
-.schem-nav-cube .corner:hover{background:rgba(120,150,230,1)}
+.schem-nav-cube :is(.face,.corner):hover{background:#fff;color:#20242c}
 .schem-nav-cube .home{position:absolute;left:0;bottom:0;width:22px;height:22px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.15);border-radius:6px;background:rgba(0,0,0,.5);color:rgba(255,255,255,.8);cursor:pointer;padding:0}
 .schem-nav-cube .home:hover{border-color:rgba(255,255,255,.5);color:#fff}
 `;

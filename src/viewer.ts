@@ -71,6 +71,8 @@ export interface SchematicViewerOptions {
 	rendererOptions?: Record<string, unknown>;
 	/** Show the ground grid under the build (default true). */
 	grid?: boolean;
+	/** Show entity hitboxes (default false). */
+	entityHitboxes?: boolean;
 }
 
 export interface MaterialCount {
@@ -261,6 +263,7 @@ export class SchematicViewer {
 				wasmMeshBuilderOptions: { enabled: true, greedyMeshingEnabled: false },
 				vanillaPackAssetsUrl: this.options.vanillaPackAssetsUrl,
 				...(this.options.rendererOptions || {}),
+				showEntityHitboxes: this.entityHitboxesVisible,
 			} as any
 		);
 		this.renderer = renderer as any;
@@ -533,7 +536,7 @@ export class SchematicViewer {
 			canvas: this.canvas!,
 			camera,
 			controls,
-			bounds: () => this.worldBounds(true),
+			bounds: (visibleOnly) => this.worldBounds(visibleOnly),
 			invalidate: () => renderer.invalidate(),
 			setContinuous: (reason, active) => renderer.setContinuous(reason, active),
 			onFlySpeedChange: (speed) => {
@@ -693,6 +696,19 @@ export class SchematicViewer {
 
 	get gridVisible(): boolean {
 		return this.grid?.visible ?? false;
+	}
+
+	setEntityHitboxesVisible(visible: boolean): void {
+		if (this.renderer) this.renderer.setEntityHitboxesVisible(visible);
+		else this.options = { ...this.options, entityHitboxes: visible };
+	}
+
+	get entityHitboxesVisible(): boolean {
+		return (
+			this.renderer?.options.showEntityHitboxes ??
+			this.options.entityHitboxes ??
+			this.options.rendererOptions?.showEntityHitboxes === true
+		);
 	}
 
 	/** Inclusive Y range of the complete schematic. */

@@ -695,6 +695,7 @@ export class AssetLoader {
 		const blob = await this.getResourceBlob(`textures/${fullPath}`);
 		if (generation !== this.resourceGeneration) return this.getTexture(texturePath);
 		if (!blob) {
+			if (texturePath === "particle/bubble") return this.fallbackBubbleTexture();
 			console.warn(`Texture blob not found for ${texturePath}`);
 
 			// Special fallback for minecraft textures that might have different locations
@@ -744,7 +745,6 @@ export class AssetLoader {
 					undefined,
 					(error) => {
 						URL.revokeObjectURL(url); // Clean up
-						console.error(`Error loading texture ${texturePath}:`, error);
 						reject(error);
 					}
 				);
@@ -758,9 +758,32 @@ export class AssetLoader {
 
 			return texture;
 		} catch (error) {
+			if (generation !== this.resourceGeneration) return this.getTexture(texturePath);
 			console.error(`Failed to load texture ${texturePath}:`, error);
+			if (texturePath === "particle/bubble") return this.fallbackBubbleTexture();
 			return this.createMissingTexture();
 		}
+	}
+
+	/** Older split packs and partial packs may lack particles. Keep the center and corners clear. */
+	private fallbackBubbleTexture(): THREE.Texture {
+		// Separate cache key so a later successful pack fetch still takes precedence.
+		const key = "fallback:particle/bubble";
+		const cached = this.textureCache.get(key);
+		if (cached) return cached;
+
+		const data = new Uint8Array(8 * 8 * 4);
+		for (let y = 0; y < 8; y++) {
+			for (let x = 0; x < 8; x++) {
+				const r2 = (x - 3.5) ** 2 + (y - 3.5) ** 2;
+				if (r2 >= 9 && r2 <= 16) data.set([150, 215, 255, 210], (y * 8 + x) * 4);
+				else if (x === 2 && y === 5) data.set([255, 255, 255, 255], (y * 8 + x) * 4);
+			}
+		}
+		const texture = new THREE.DataTexture(data, 8, 8);
+		texture.needsUpdate = true;
+		this.textureCache.set(key, texture);
+		return texture;
 	}
 
 	public getTint(

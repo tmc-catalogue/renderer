@@ -124,103 +124,103 @@ export function customName(data: Record<string, any>): string {
 	return componentText(name).replace(/\u00a7[0-9a-fk-or]/gi, "");
 }
 
-// Hitbox heights (EntityType sizes) of living entities whose renderer flips them.
-// null: flips, but use the model's own height. Squid, glow squid, armor stand and
-// ender dragon override the rotation without the name check, so they never flip.
-const flipHeights: Record<string, number | null> = {
-	allay: 0.6,
-	armadillo: 0.65,
-	axolotl: 0.42,
-	bat: 0.9,
-	bee: 0.6,
-	blaze: 1.8,
-	bogged: 1.99,
-	breeze: 1.77,
-	camel: 2.375,
-	camel_husk: 2.375,
-	cat: 0.7,
-	cave_spider: 0.5,
-	chicken: 0.7,
-	cod: 0.3,
-	copper_golem: 0.98,
-	cow: 1.4,
-	creaking: 2.7,
-	creeper: 1.7,
-	dolphin: 0.6,
-	donkey: 1.5,
-	drowned: 1.95,
-	elder_guardian: 1.9975,
-	enderman: 2.9,
-	endermite: 0.3,
-	evoker: 1.95,
-	fox: 0.7,
-	frog: 0.5,
+// Standing [width, height] in blocks for mobs that can flip upside down.
+// Java EntityType dimensions, cross-checked against PrismarineJS minecraft-data
+// (data/pc/1.21.11/entities.json). Unknown heights still use the model for flipping.
+const mobSizes: Record<string, [number, number] | null> = {
+	allay: [0.35, 0.6],
+	armadillo: [0.7, 0.65],
+	axolotl: [0.75, 0.42],
+	bat: [0.5, 0.9],
+	bee: [0.7, 0.6],
+	blaze: [0.6, 1.8],
+	bogged: [0.6, 1.99],
+	breeze: [0.6, 1.77],
+	camel: [1.7, 2.375],
+	camel_husk: [1.7, 2.375],
+	cat: [0.6, 0.7],
+	cave_spider: [0.7, 0.5],
+	chicken: [0.4, 0.7],
+	cod: [0.5, 0.3],
+	copper_golem: [0.49, 0.98],
+	cow: [0.9, 1.4],
+	creaking: [0.9, 2.7],
+	creeper: [0.6, 1.7],
+	dolphin: [0.9, 0.6],
+	donkey: [1.3964844, 1.5],
+	drowned: [0.6, 1.95],
+	elder_guardian: [1.9975, 1.9975],
+	enderman: [0.6, 2.9],
+	endermite: [0.4, 0.3],
+	evoker: [0.6, 1.95],
+	fox: [0.6, 0.7],
+	frog: [0.5, 0.5],
 	frostbite: null,
-	ghast: 4,
-	giant: 12,
-	goat: 1.3,
-	guardian: 0.85,
-	happy_ghast: 4,
-	hoglin: 1.4,
-	horse: 1.6,
-	husk: 1.95,
-	illusioner: 1.95,
-	iron_golem: 2.7,
-	llama: 1.87,
-	magma_cube: 0.52,
-	mooshroom: 1.4,
-	mule: 1.6,
+	ghast: [4, 4],
+	giant: [3.6, 12],
+	goat: [0.9, 1.3],
+	guardian: [0.85, 0.85],
+	happy_ghast: [4, 4],
+	hoglin: [1.3964844, 1.4],
+	horse: [1.3964844, 1.6],
+	husk: [0.6, 1.95],
+	illusioner: [0.6, 1.95],
+	iron_golem: [1.4, 2.7],
+	llama: [0.9, 1.87],
+	magma_cube: [0.52, 0.52],
+	mooshroom: [0.9, 1.4],
+	mule: [1.3964844, 1.6],
 	nautilus: null,
-	ocelot: 0.7,
-	panda: 1.25,
-	parched: 1.99,
-	parrot: 0.9,
-	phantom: 0.5,
-	pig: 0.9,
-	piglin: 1.95,
-	piglin_brute: 1.95,
-	pillager: 1.95,
-	polar_bear: 1.4,
-	pufferfish: 0.7,
-	rabbit: 0.5,
-	ravager: 2.2,
-	salmon: 0.4,
-	sheep: 1.3,
-	shulker: 1,
-	silverfish: 0.3,
-	skeleton: 1.99,
-	skeleton_horse: 1.6,
-	slime: 0.52,
-	sniffer: 1.75,
-	snow_golem: 1.9,
-	spider: 0.9,
-	stray: 1.99,
-	strider: 1.7,
+	ocelot: [0.6, 0.7],
+	panda: [1.3, 1.25],
+	parched: [0.6, 1.99],
+	parrot: [0.5, 0.9],
+	phantom: [0.9, 0.5],
+	pig: [0.9, 0.9],
+	piglin: [0.6, 1.95],
+	piglin_brute: [0.6, 1.95],
+	pillager: [0.6, 1.95],
+	polar_bear: [1.4, 1.4],
+	pufferfish: [0.7, 0.7],
+	rabbit: [0.4, 0.5],
+	ravager: [1.95, 2.2],
+	salmon: [0.7, 0.4],
+	sheep: [0.9, 1.3],
+	shulker: [1, 1],
+	silverfish: [0.4, 0.3],
+	skeleton: [0.6, 1.99],
+	skeleton_horse: [1.3964844, 1.6],
+	slime: [0.52, 0.52],
+	sniffer: [1.9, 1.75],
+	snow_golem: [0.7, 1.9],
+	spider: [1.4, 0.9],
+	stray: [0.6, 1.99],
+	strider: [0.9, 1.7],
 	sulfur_cube: null,
-	tadpole: 0.3,
-	trader_llama: 1.87,
-	tropical_fish: 0.4,
-	turtle: 0.4,
-	vex: 0.8,
-	villager: 1.95,
-	vindicator: 1.95,
-	wandering_trader: 1.95,
-	warden: 2.9,
-	witch: 1.95,
-	wither: 3.5,
-	wither_skeleton: 2.4,
-	wolf: 0.85,
-	zoglin: 1.4,
-	zombie: 1.95,
-	zombie_horse: 1.6,
+	tadpole: [0.4, 0.3],
+	trader_llama: [0.9, 1.87],
+	tropical_fish: [0.5, 0.4],
+	turtle: [1.2, 0.4],
+	vex: [0.4, 0.8],
+	villager: [0.6, 1.95],
+	vindicator: [0.6, 1.95],
+	wandering_trader: [0.6, 1.95],
+	warden: [0.9, 2.9],
+	witch: [0.6, 1.95],
+	wither: [0.9, 3.5],
+	wither_skeleton: [0.7, 2.4],
+	wolf: [0.6, 0.85],
+	zoglin: [1.3964844, 1.4],
+	zombie: [0.6, 1.95],
+	zombie_horse: [1.3964844, 1.6],
 	zombie_nautilus: null,
-	zombie_villager: 1.95,
-	zombified_piglin: 1.95,
+	zombie_villager: [0.6, 1.95],
+	zombified_piglin: [0.6, 1.95],
 };
 
 /** Whether vanilla draws this entity upside down: a living mob named Dinnerbone or Grumm. */
 export function isUpsideDown(id: string, data: Record<string, any>) {
-	if (!Object.prototype.hasOwnProperty.call(flipHeights, id)) return false;
+	if (!Object.prototype.hasOwnProperty.call(mobSizes, id)) return false;
 	const name = customName(data);
 	return name === "Dinnerbone" || name === "Grumm";
 }
@@ -230,10 +230,14 @@ export function isUpsideDown(id: string, data: Record<string, any>) {
  * salmon size as the game does, or null when unknown (the caller measures the model).
  */
 export function hitboxHeight(id: string, data: Record<string, any>): number | null {
-	const base = flipHeights[id];
-	if (base == null) return null;
+	const size = mobSizes[id];
+	return size ? size[1] * hitboxScale(id, data) : null;
+}
+
+export function hitboxScale(id: string, data: Record<string, any>): number {
 	let scale = 1;
-	if (id === "slime" || id === "magma_cube") scale = 1 + Math.max(0, Number(data.Size) || 0);
+	if (id === "slime" || id === "magma_cube" || id === "sulfur_cube")
+		scale = 1 + Math.max(0, Number(data.Size) || 0);
 	else if (id === "phantom") scale = 1 + Math.max(0, Number(data.Size) || 0) * 0.15;
 	else if (id === "pufferfish") scale = [0.5, 0.7, 1][data.PuffState ?? 0] ?? 0.5;
 	else if (id === "salmon")
@@ -243,5 +247,9 @@ export function hitboxHeight(id: string, data: Record<string, any>): number | nu
 			] ?? 1;
 	else if (data.IsBaby || data.Age < 0 || data.is_baby)
 		scale = id === "turtle" ? 0.3 : id === "happy_ghast" ? 0.25 : 0.5;
-	return base * scale;
+	return scale;
+}
+
+export function mobSize(id: string) {
+	return mobSizes[id];
 }

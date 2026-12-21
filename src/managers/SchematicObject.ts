@@ -1004,6 +1004,22 @@ export class SchematicObject extends EventEmitter {
 	}
 
 	private entityAssets?: SchematicEntities;
+	private entityHitboxes?: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+
+	/** Toggle the helper without rebuilding terrain, entity models or their instance buffers. */
+	public setEntityHitboxesVisible(visible: boolean): void {
+		if (visible) {
+			if (this.disposed || this.entityHitboxes) return;
+			this.entityHitboxes = this.entityAssets?.hitboxes?.build();
+			if (this.entityHitboxes) this.group.add(this.entityHitboxes);
+		} else if (this.entityHitboxes) {
+			this.entityHitboxes.removeFromParent();
+			this.entityHitboxes.geometry.dispose();
+			this.entityHitboxes.material.dispose();
+			this.entityHitboxes = undefined;
+		}
+	}
+
 	/** Draw counts for the last entity build, when entity instancing ran. */
 	public entityInstancingStats?: EntityInstancingStats;
 
@@ -1095,6 +1111,8 @@ export class SchematicObject extends EventEmitter {
 					}
 					this.applyPropertiesToObjects(entities);
 					for (const entity of entities) this.group.add(entity);
+					if (this.schematicRenderer.options.showEntityHitboxes)
+						this.setEntityHitboxesVisible(true);
 				}
 			} catch (error) {
 				console.warn("[SchematicObject] entity build failed", error);
@@ -2929,6 +2947,7 @@ export class SchematicObject extends EventEmitter {
 
 	/** Release meshes and GPU-owned tables, including detached progressive batches. */
 	private clearBuiltMeshes(): void {
+		this.setEntityHitboxesVisible(false);
 		this.entityAssets?.dispose();
 		this.entityAssets = undefined;
 		this.disposeRenderingBoundsHelper();

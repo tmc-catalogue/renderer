@@ -436,6 +436,8 @@ export declare class SchematicRenderer {
      * @param visible Whether the axes should be visible
      */
     setAxesVisible(visible: boolean): void;
+    /** Set hitbox visibility for loaded schematics, layer views and subsequent loads. */
+    setEntityHitboxesVisible(visible: boolean): void;
     /**
      * Show or hide the camera path visualization
      * @param visible Whether the path should be visible

@@ -91,6 +91,8 @@ export declare class AssetLoader {
     updateAnimations(): boolean;
     getTexture(texturePath: string): Promise<THREE.Texture>;
     private createTextureFromBlob;
+    /** Older split packs and partial packs may lack particles. Keep the center and corners clear. */
+    private fallbackBubbleTexture;
     getTint(blockId: string, properties: Record<string, string>, biome?: string, position?: THREE.Vector3): THREE.Color;
     /** True when any animated texture is registered (drives continuous rendering). */
     hasAnimatedTextures(): boolean;

@@ -276,6 +276,8 @@ export interface SchematicRendererOptions {
 	 * @default true
 	 */
 	instanceEntities?: boolean;
+	/** Draw white outlines around entity hitboxes. Defaults to false. */
+	showEntityHitboxes?: boolean;
 	/**
 	 * Where nucleation's WebAssembly comes from. By default the renderer loads
 	 * nucleation's own nucleation_bg.wasm file, which the browser compiles while it
@@ -382,6 +384,7 @@ export const DEFAULT_OPTIONS: SchematicRendererOptions = {
 	chunkSideLength: 16, // Default chunk side length in blocks
 	meshBuildingMode: "batched", // Default mesh building mode
 	instanceEntities: true,
+	showEntityHitboxes: false,
 	showCameraPathVisualization: false,
 	enableAutoOrbit: false,
 	autoOrbitDuration: 10,

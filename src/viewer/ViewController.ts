@@ -20,7 +20,6 @@ const WHEEL_FLY_SPEED_GESTURE_MS = 180;
 interface CamState {
 	position: THREE.Vector3;
 	target: THREE.Vector3;
-	near: number;
 	far: number;
 	minDistance: number;
 	maxDistance: number;
@@ -38,7 +37,7 @@ export interface ViewControllerHost {
 	canvas: HTMLCanvasElement;
 	camera: () => THREE.PerspectiveCamera;
 	controls: () => OrbitControls | null;
-	bounds: () => THREE.Box3 | null;
+	bounds: (visibleOnly: boolean) => THREE.Box3 | null;
 	invalidate: () => void;
 	setContinuous: (reason: string, active: boolean) => void;
 	onFlySpeedChange: (speed: number) => void;
@@ -51,7 +50,7 @@ const LOOK_SENSITIVITY = 0.0022;
 // Chrome occasionally reports a whole-screen jump as one locked movement event
 const MAX_LOCKED_STEP = 300;
 const PITCH_LIMIT = Math.PI / 2 - 0.02;
-const EXPLORE_NEAR = 0.02;
+const CLOSE_NEAR = 0.01;
 const UP = new THREE.Vector3(0, 1, 0);
 const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "Space", "ShiftLeft", "ShiftRight"]);
 let rawInputSupported = true;
@@ -88,6 +87,8 @@ export class ViewController {
 	private mode: ViewMode = "orbit";
 	private saved = new Map<ViewMode, CamState>();
 	private tween: Tween | null = null;
+	private clipBounds: THREE.Box3 | null = null;
+	private maxNear = 0.05;
 	private listeners = new Set<(mode: ViewMode) => void>();
 
 	private pressed = new Set<string>();
@@ -158,10 +159,27 @@ export class ViewController {
 		this.saved.clear();
 		this.tween = null;
 		if (this.mode !== "orbit") this.switchTo("orbit");
+		// Cache the full extent so switching layers needs no new block scan and
+		// the near plane is still safe after revealing previously hidden layers.
+		const box = this.host.bounds(false);
+		this.clipBounds = box && !box.isEmpty() ? box : null;
+		if (this.clipBounds) {
+			const diameter = this.clipBounds.min.distanceTo(this.clipBounds.max);
+			this.maxNear = Math.max(0.05, diameter * 0.01);
+		}
 		const iso = this.isoFrame();
 		if (iso && animate) this.startTween(iso);
 		else if (iso) this.apply(iso);
 		this.applyBindings();
+	}
+
+	// A near plane sized for the whole build cuts diagonally through nearby
+	// faces. Bring it in when approaching the mesh, then recover depth precision
+	// on the way out. Leave room for models extending beyond their block.
+	private nearPlane(camera: THREE.PerspectiveCamera): number {
+		if (!this.clipBounds) return Math.min(camera.near, CLOSE_NEAR);
+		const gap = this.clipBounds.distanceToPoint(camera.position) - 1;
+		return THREE.MathUtils.clamp(gap * 0.1, CLOSE_NEAR, Math.min(this.maxNear, camera.far * 0.01));
 	}
 
 	setViewMode(mode: ViewMode): void {
@@ -240,6 +258,14 @@ export class ViewController {
 		if (this.tween) this.advanceTween();
 		else if (this.mode === "explore") this.updateFly(step);
 		else if (this.mode === "plan") this.updatePlanKeys(step);
+		if (this.clipBounds) {
+			const camera = this.host.camera();
+			const near = this.nearPlane(camera);
+			if (camera.near !== near) {
+				camera.near = near;
+				camera.updateProjectionMatrix();
+			}
+		}
 		this.syncContinuous();
 	}
 
@@ -305,7 +331,7 @@ export class ViewController {
 		);
 		this.yaw = Math.atan2(forward.x, forward.z);
 		this.flyPos.copy(camera.position);
-		camera.near = Math.min(camera.near, EXPLORE_NEAR);
+		camera.near = this.nearPlane(camera);
 		camera.updateProjectionMatrix();
 		// the orbit rig still updates each frame with its target one block ahead
 		if (controls) {
@@ -321,7 +347,6 @@ export class ViewController {
 		return {
 			position: camera.position.clone(),
 			target: controls?.target.clone() ?? new THREE.Vector3(),
-			near: camera.near,
 			far: camera.far,
 			minDistance: controls?.minDistance ?? 0,
 			maxDistance: controls?.maxDistance ?? Infinity,
@@ -332,8 +357,8 @@ export class ViewController {
 		const camera = this.host.camera();
 		const controls = this.host.controls();
 		camera.position.copy(state.position);
-		camera.near = state.near;
 		camera.far = state.far;
+		camera.near = this.nearPlane(camera);
 		camera.updateProjectionMatrix();
 		if (controls) {
 			controls.target.copy(state.target);
@@ -348,7 +373,6 @@ export class ViewController {
 	private startTween(to: CamState): void {
 		const camera = this.host.camera();
 		const controls = this.host.controls();
-		camera.near = Math.min(camera.near, to.near);
 		camera.far = Math.max(camera.far, to.far);
 		camera.updateProjectionMatrix();
 		const fromTarget = controls?.target.clone() ?? to.target.clone();
@@ -628,7 +652,7 @@ export class ViewController {
 	};
 
 	private isoFrame(): CamState | null {
-		const box = this.host.bounds();
+		const box = this.host.bounds(true);
 		if (!box || box.isEmpty()) return null;
 		const camera = this.host.camera();
 		const center = box.getCenter(new THREE.Vector3());
@@ -640,7 +664,6 @@ export class ViewController {
 		return {
 			position: center.clone().addScaledVector(ISO_DIR, distance),
 			target: center,
-			near: Math.max(0.05, radius * 0.02),
 			far: distance * 3 + radius * 24,
 			minDistance: radius * 0.2,
 			maxDistance: distance * 3,
@@ -648,7 +671,7 @@ export class ViewController {
 	}
 
 	private planFrame(): CamState | null {
-		const box = this.host.bounds();
+		const box = this.host.bounds(true);
 		if (!box || box.isEmpty()) return null;
 		const camera = this.host.camera();
 		const size = box.getSize(new THREE.Vector3());
@@ -663,7 +686,6 @@ export class ViewController {
 			// the small z offset keeps north up instead of spinning at the pole
 			position: target.clone().add(new THREE.Vector3(0, height, 1e-3)),
 			target,
-			near: Math.max(0.05, height * 0.02),
 			far: height * 5 + size.y + 10,
 			minDistance: 1,
 			maxDistance: height * 4,

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import init, { SchematicWrapper } from "nucleation";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyDisplayTransform, decodeEntityNbt, modelName } from "./EntityData";
 import { SchematicEntities } from "./SchematicEntities";
 import { hasEntityModel } from "../cubane/EntityRenderer";
@@ -23,6 +23,74 @@ function setup() {
 }
 
 describe("schematic entities", () => {
+	it("uses axis-aligned game sizes including invisible mobs, interactions and hanging frames", async () => {
+		const { builder } = setup();
+		const position = [1.5, 1.5, 1.5];
+		await builder.build(
+			[
+				{ id: "pig", position, nbt: { Invisible: 1, Rotation: [45, 0], Age: -12 } },
+				{ id: "armor_stand", position, nbt: { Invisible: 1, Small: 1 } },
+				{ id: "armor_stand", position, nbt: { Invisible: 1, Marker: 1 } },
+				{ id: "interaction", position, nbt: { width: 2, height: 0.25 } },
+				{ id: "item_frame", position, nbt: { Facing: 5 } },
+				{ id: "item", position, nbt: { Age: -32768 } },
+				{ id: "sulfur_cube", position, nbt: { Invisible: 1, Size: 1 } },
+				{ id: "block_display", position },
+				{ id: "unknown", position },
+			],
+			bounds,
+			active
+		);
+		const lines = builder.hitboxes?.build();
+		assert.isDefined(lines);
+		const points = lines.geometry.getAttribute("position");
+		expect(points.count).toBe(6 * 8);
+		const boxes = Array.from({ length: 6 }, (_, i) =>
+			new THREE.Box3().setFromArray(points.array.slice(i * 24, (i + 1) * 24))
+		);
+		const sizes = boxes.map((box) =>
+			box
+				.getSize(new THREE.Vector3())
+				.toArray()
+				.map((n) => +n.toFixed(5))
+		);
+		expect(sizes).toEqual([
+			[0.45, 0.45, 0.45],
+			[0.25, 0.9875, 0.25],
+			[2, 0.25, 2],
+			[1 / 16, 0.75, 0.75],
+			[0.25, 0.25, 0.25],
+			[0.98, 0.98, 0.98],
+		]);
+		expect(boxes[0].min.y).toBe(1);
+		expect(boxes[3].getCenter(new THREE.Vector3()).toArray()).toEqual([1, 1, 1]);
+	});
+
+	it("places riders at their rendered positions and omits out-of-layer hitboxes", async () => {
+		const { builder } = setup();
+		const [root] = await builder.build(
+			[
+				{
+					id: "item_frame",
+					position: [1, 1, 1],
+					nbt: { Facing: 4, Passengers: [{ id: "experience_orb" }] },
+				},
+				{ id: "item_frame", position: [1, 2, 1] },
+			],
+			{ ...bounds, enabled: true },
+			active
+		);
+		const lines = builder.hitboxes?.build();
+		assert.isDefined(lines);
+		const points = lines.geometry.getAttribute("position");
+		expect(points.count).toBe(16);
+		const rider = root.getObjectByName("entity:experience_orb");
+		assert.isDefined(rider);
+		const box = new THREE.Box3().setFromArray(points.array.slice(0, 24));
+		const feet = box.getCenter(new THREE.Vector3()).setY(box.min.y);
+		expect(feet.distanceTo(rider.getWorldPosition(new THREE.Vector3()))).toBeLessThan(1e-6);
+	});
+
 	it("uses native fractional positions, typed NBT and all six frame facings", async () => {
 		const wrapper = new SchematicWrapper();
 		try {

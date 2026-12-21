@@ -370,7 +370,7 @@ describe("sign text rendering", () => {
 		const original = read.getMockImplementation()!;
 		const clock = new ImageData(new Uint8ClampedArray([224, 168, 48, 255]), 1, 1);
 		read.mockImplementation((path) =>
-			path === "font/clock" ? Promise.resolve(clock) : original(path)
+			path === "item/clock_54" ? Promise.resolve(clock) : original(path)
 		);
 		const sign = map(
 			await signs.buildSignMesh(
@@ -379,7 +379,7 @@ describe("sign text rendering", () => {
 				front([{ text: "A", extra: [{ text: "\uE102", color: "white" }, "骨"] }])
 			)
 		);
-		expect(read).toHaveBeenCalledWith("font/clock");
+		expect(read).toHaveBeenCalledWith("item/clock_54");
 		expect(ink(sign, [224, 168, 48]).length).toBeGreaterThan(0);
 		expect(ink(sign, [0, 0, 0]).length).toBeGreaterThan(0);
 		expect(fillText).not.toHaveBeenCalled();

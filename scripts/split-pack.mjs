@@ -25,6 +25,8 @@ export const ON_DEMAND_TEXTURES = [
 ];
 
 export function isOnDemand(name) {
+	// Bubble columns need this sprite during fluid meshing, before the first frame.
+	if (/^assets\/minecraft\/textures\/particle\/bubble\.png(?:\.mcmeta)?$/.test(name)) return false;
 	const texture = /^assets\/[^/]+\/textures\/(.*)$/.exec(name);
 	if (texture) return ON_DEMAND_TEXTURES.some((folder) => texture[1].startsWith(folder));
 	// Unicode glyph archives are only read for sign text outside ASCII.

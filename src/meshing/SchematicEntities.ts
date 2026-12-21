@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { EntityHitboxes } from "./EntityHitboxes";
 import { hasEntityModel, loadEntityModel, loadEntityModelData } from "../cubane/EntityRenderer";
 import { getBlockDisplay } from "../viewer/MaterialItems";
 import {
@@ -101,12 +102,14 @@ function flip(root: THREE.Group, height: number | null) {
 // Geometries and materials are shared within this build only. SchematicObject
 // releases them with its terrain. Pack textures remain owned by AssetLoader.
 export class SchematicEntities {
+	hitboxes?: EntityHitboxes;
 	private models = new Map<string, THREE.Object3D>();
 	private sprites = new Map<string, THREE.Mesh>();
 	private paintings = new Map<string, THREE.Mesh>();
 	private textures = new Set<THREE.Texture>();
 	constructor(private assets: Assets) {}
 	dispose() {
+		this.hitboxes = undefined;
 		for (const texture of this.textures) {
 			texture.dispose();
 			(texture.image as ImageBitmap | undefined)?.close?.();
@@ -629,18 +632,21 @@ export class SchematicEntities {
 		for (const name of wanted) loadEntityModelData(name)?.catch(() => {});
 
 		const result: THREE.Group[] = [];
+		const hitboxes = new EntityHitboxes(placed.length);
 		for (const { id, data, position } of placed) {
 			if (cancelled()) break;
 			try {
 				const root = await this.entity(id, data);
-				if (!root.children.length) continue;
 				// Minecraft measures from block corners. Mesh cells are centered on integers.
 				root.position.copy(position).addScalar(-0.5);
+				hitboxes.add(root, id, data);
+				if (!root.children.length) continue;
 				result.push(root);
 			} catch (error) {
 				console.warn("Failed to render entity", id, error);
 			}
 		}
+		this.hitboxes = hitboxes;
 		return result;
 	}
 }

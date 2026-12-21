@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { EntityHitboxes } from "./EntityHitboxes";
 import { type EntityRecord } from "./EntityData";
 interface Assets {
     block(state: string): Promise<THREE.Object3D | null>;
@@ -7,6 +8,7 @@ interface Assets {
 type Data = Record<string, any>;
 export declare class SchematicEntities {
     private assets;
+    hitboxes?: EntityHitboxes;
     private models;
     private sprites;
     private paintings;

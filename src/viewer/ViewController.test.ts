@@ -67,6 +67,8 @@ describe("Orbit navigation", () => {
 	let camera: PerspectiveCamera;
 	let controls: OrbitControls;
 	let controller: ViewController;
+	let bounds: Box3;
+	let visible: Box3;
 	let now: number;
 
 	beforeEach(() => {
@@ -78,11 +80,13 @@ describe("Orbit navigation", () => {
 		camera = new PerspectiveCamera();
 		controls = new OrbitControls(camera, canvas);
 		controls.target.copy(controlsTarget);
+		bounds = new Box3(new Vector3(-2, -2, -2), new Vector3(2, 2, 2));
+		visible = bounds;
 		controller = new ViewController({
 			canvas,
 			camera: () => camera,
 			controls: () => controls,
-			bounds: () => new Box3(new Vector3(-2, -2, -2), new Vector3(2, 2, 2)),
+			bounds: (visibleOnly) => (visibleOnly ? visible : bounds).clone(),
 			invalidate: () => {},
 			setContinuous: () => {},
 			onFlySpeedChange: () => {},
@@ -95,6 +99,53 @@ describe("Orbit navigation", () => {
 		controls.dispose();
 		canvas.remove();
 		vi.restoreAllMocks();
+	});
+
+	it("keeps an angled face in front of the near plane inside a large build", () => {
+		bounds.expandByScalar(100);
+		controller.frame();
+		const home = camera.position.clone();
+		const distantNear = camera.near;
+		expect(distantNear).toBeGreaterThan(1);
+
+		camera.position.set(0, 0, 0.04);
+		camera.lookAt(0.4, 0.2, -1);
+		camera.updateMatrixWorld();
+		controller.update(0.016);
+		// A small patch on a block face at z = 0, seen obliquely.
+		for (const x of [0.01, 0.02]) {
+			for (const y of [0, 0.01]) {
+				const p = new Vector3(x, y, 0).project(camera);
+				expect(Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z))).toBeLessThan(1);
+			}
+		}
+		const project = vi.spyOn(camera, "updateProjectionMatrix");
+		controller.update(0.016);
+		expect(project).not.toHaveBeenCalled();
+		camera.position.copy(home);
+		controller.update(0.016);
+		expect(camera.near).toBe(distantNear);
+	});
+
+	it("keeps a close near plane when framing a slice and changing modes inside the build", () => {
+		visible = bounds.clone();
+		bounds.expandByScalar(50);
+		controller.frame();
+		expect(camera.position.length()).toBeLessThan(20);
+		camera.position.set(0, 0, 20);
+		controller.update(0.016);
+		expect(camera.near).toBeLessThanOrEqual(0.02);
+		controller.setViewMode("plan");
+		now = 500;
+		controller.update(0.016);
+		expect(camera.near).toBeLessThanOrEqual(0.02);
+		controller.setViewMode("explore");
+		expect(camera.near).toBeLessThanOrEqual(0.02);
+		controller.setViewMode("orbit");
+		now = 1000;
+		controller.update(0.016);
+		expect(camera.position.z).toBeCloseTo(20);
+		expect(camera.near).toBeLessThanOrEqual(0.02);
 	});
 
 	it("glides Home around the build from the opposite view, keeping its stand-off distance", () => {

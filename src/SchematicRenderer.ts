@@ -1572,6 +1572,15 @@ export class SchematicRenderer {
 		this.sceneManager.showAxes = visible;
 	}
 
+	/** Set hitbox visibility for loaded schematics, layer views and subsequent loads. */
+	public setEntityHitboxesVisible(visible: boolean): void {
+		this.options.showEntityHitboxes = visible;
+		for (const schematic of this.schematicManager?.getAllSchematics() ?? [])
+			schematic.setEntityHitboxesVisible(visible);
+		this.sidebar?.panels.renderSettings?.syncEntityHitboxes(visible);
+		this.invalidate();
+	}
+
 	// ===== CAMERA PATH API =====
 
 	/**

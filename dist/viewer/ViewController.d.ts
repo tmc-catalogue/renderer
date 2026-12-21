@@ -7,7 +7,7 @@ export interface ViewControllerHost {
     canvas: HTMLCanvasElement;
     camera: () => THREE.PerspectiveCamera;
     controls: () => OrbitControls | null;
-    bounds: () => THREE.Box3 | null;
+    bounds: (visibleOnly: boolean) => THREE.Box3 | null;
     invalidate: () => void;
     setContinuous: (reason: string, active: boolean) => void;
     onFlySpeedChange: (speed: number) => void;
@@ -17,6 +17,8 @@ export declare class ViewController {
     private mode;
     private saved;
     private tween;
+    private clipBounds;
+    private maxNear;
     private listeners;
     private pressed;
     private yaw;
@@ -42,6 +44,7 @@ export declare class ViewController {
     get pointerLocked(): boolean;
     onModeChange(listener: (mode: ViewMode) => void): () => void;
     frame(animate?: boolean): void;
+    private nearPlane;
     setViewMode(mode: ViewMode): void;
     /** Glide the orbit camera to look at its target from `direction` (world space). */
     lookFrom(direction: THREE.Vector3): void;

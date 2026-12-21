@@ -252,11 +252,7 @@ export class SchematicExporter {
 
 		// Deep clone the object with geometry buffers
 		const cloned = this.deepCloneObject(object);
-
-		// Filter to visible only if needed
-		if (options.visibleOnly) {
-			this.filterVisibleMeshes(cloned);
-		}
+		this.filterExportObjects(cloned, options.visibleOnly);
 
 		// Apply scale
 		if (options.scale !== 1) {
@@ -273,13 +269,13 @@ export class SchematicExporter {
 	}
 
 	/**
-	 * Filter to only visible meshes
+	 * Exclude viewer helpers even when exporting hidden objects.
 	 */
-	private filterVisibleMeshes(object: THREE.Object3D): void {
+	private filterExportObjects(object: THREE.Object3D, visibleOnly: boolean): void {
 		const toRemove: THREE.Object3D[] = [];
 
 		object.traverse((child) => {
-			if (!child.visible) {
+			if (child.userData.isHelper || (visibleOnly && !child.visible)) {
 				toRemove.push(child);
 			}
 		});

@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import init, { SchematicWrapper } from "nucleation";
 import { SchematicObject } from "../managers/SchematicObject";
-import type { SchematicRenderer } from "../SchematicRenderer";
+import { SchematicRenderer } from "../SchematicRenderer";
 import { SchematicBlocks } from "../meshing/SchematicBlocks";
 import { SchematicViewer } from "../viewer";
 
@@ -54,6 +54,7 @@ function scene() {
 			}),
 		},
 		options: { chunkSideLength: 16, meshBuildingMode: "batched" },
+		setEntityHitboxesVisible: SchematicRenderer.prototype.setEntityHitboxesVisible,
 		invalidate: vi.fn(),
 		schematicManager: {
 			getAllSchematics: () => [...schematics.values()],
@@ -90,6 +91,7 @@ async function open(schematic: SchematicWrapper) {
 	await source.updateMesh();
 	const viewer = Object.assign(Object.create(SchematicViewer.prototype), {
 		renderer,
+		options: {},
 		source,
 		layerGen: 0,
 		layerChain: Promise.resolve(),
@@ -120,6 +122,42 @@ function stairsBuild() {
 	);
 	return schematic;
 }
+
+describe("SchematicViewer.setEntityHitboxesVisible", () => {
+	it("toggles one helper without remeshing and follows viewer layer changes", async () => {
+		const schematic = stairsBuild();
+		for (const y of [0, 1])
+			schematic.addEntityFromSnbt(`{id:"minecraft:item_frame",Pos:[1.5d,${y}.5d,0.5d],Facing:3b}`);
+		const { viewer, source } = await open(schematic);
+		const helper = (object: SchematicObject) =>
+			object.group.getObjectByName("EntityHitboxes") as THREE.LineSegments<
+				THREE.BufferGeometry,
+				THREE.LineBasicMaterial
+			>;
+		const rebuild = vi.spyOn(source, "updateMesh");
+		expect(viewer.entityHitboxesVisible).toBe(false);
+		expect(helper(source)).toBeUndefined();
+		expect(source.entityInstancingStats?.batches).toBeGreaterThan(0);
+
+		viewer.setEntityHitboxesVisible(true);
+		const lines = helper(source);
+		expect(viewer.entityHitboxesVisible).toBe(true);
+		expect(lines.geometry.index?.count).toBe(48);
+		viewer.setEntityHitboxesVisible(true);
+		expect(helper(source)).toBe(lines);
+		expect(rebuild).not.toHaveBeenCalled();
+		await viewer.setLayerView({ top: 0, single: true });
+		const layer = (viewer as any).slice as SchematicObject;
+		expect(helper(layer).geometry.index?.count).toBe(24);
+		const dispose = vi.spyOn(helper(layer).geometry, "dispose");
+		await viewer.setLayerView(null);
+		expect(dispose).toHaveBeenCalledOnce();
+		const release = vi.spyOn(lines.material, "dispose");
+		viewer.setEntityHitboxesVisible(false);
+		expect(release).toHaveBeenCalledOnce();
+		expect(helper(source)).toBeUndefined();
+	});
+});
 
 describe("SchematicViewer.replaceBlocks", () => {
 	it("replaces every match, follows in materials and swaps in a fresh view", async () => {

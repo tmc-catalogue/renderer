@@ -41,6 +41,8 @@ export interface SchematicViewerOptions {
     rendererOptions?: Record<string, unknown>;
     /** Show the ground grid under the build (default true). */
     grid?: boolean;
+    /** Show entity hitboxes (default false). */
+    entityHitboxes?: boolean;
 }
 export interface MaterialCount {
     /** Block id without its state, e.g. "minecraft:redstone_wire". */
@@ -193,6 +195,8 @@ export declare class SchematicViewer {
     onFlySpeedChange(listener: (speed: number) => void): () => void;
     setGridVisible(visible: boolean): void;
     get gridVisible(): boolean;
+    setEntityHitboxesVisible(visible: boolean): void;
+    get entityHitboxesVisible(): boolean;
     /** Inclusive Y range of the complete schematic. */
     get layerRange(): {
         min: number;

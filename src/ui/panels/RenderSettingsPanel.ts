@@ -34,6 +34,7 @@ export interface RenderSettings {
 	slicerVisible: boolean;
 	showGrid: boolean;
 	showAxes: boolean;
+	showEntityHitboxes: boolean;
 	ambientLightIntensity: number;
 	directionalLightIntensity: number;
 	autoOrbitEnabled: boolean;
@@ -61,6 +62,7 @@ const DEFAULT_RENDER_SETTINGS: RenderSettings = {
 	slicerVisible: false,
 	showGrid: false,
 	showAxes: false,
+	showEntityHitboxes: false,
 	ambientLightIntensity: 2.2,
 	directionalLightIntensity: 1.0,
 	autoOrbitEnabled: false,
@@ -75,6 +77,7 @@ export class RenderSettingsPanel extends BasePanel {
 	private cameraModeSelect!: HTMLSelectElement;
 	private isometricControls!: HTMLDivElement;
 	private backgroundControls!: HTMLDivElement;
+	private hitboxesToggle!: HTMLLabelElement;
 
 	constructor(options: BasePanelOptions) {
 		super(options);
@@ -125,6 +128,7 @@ export class RenderSettingsPanel extends BasePanel {
 		}
 
 		this.settings.gammaValue = this.renderer.options.gamma ?? 0.5;
+		this.settings.showEntityHitboxes = this.renderer.options.showEntityHitboxes ?? false;
 	}
 
 	protected buildContent(): void {
@@ -468,6 +472,9 @@ export class RenderSettingsPanel extends BasePanel {
 		});
 		section.appendChild(createSettingRow("Show Axes", axesToggle));
 
+		this.hitboxesToggle = this.createHitboxesToggle();
+		section.appendChild(createSettingRow("Entity Hitboxes", this.hitboxesToggle));
+
 		const slicerToggle = createToggle(this.settings.slicerVisible, (enabled) => {
 			this.settings.slicerVisible = enabled;
 			if (enabled) {
@@ -484,6 +491,24 @@ export class RenderSettingsPanel extends BasePanel {
 		);
 
 		return section;
+	}
+
+	private createHitboxesToggle(): HTMLLabelElement {
+		return createToggle(this.settings.showEntityHitboxes, (enabled) => {
+			this.settings.showEntityHitboxes = enabled;
+			this.renderer.setEntityHitboxesVisible(enabled);
+			this.emitChange(this.settings);
+		});
+	}
+
+	/** Keep the panel in sync when the viewer API changes visibility. */
+	public syncEntityHitboxes(visible: boolean): void {
+		this.settings.showEntityHitboxes = visible;
+		if (this.hitboxesToggle.querySelector("input")?.checked !== visible) {
+			const next = this.createHitboxesToggle();
+			this.hitboxesToggle.replaceWith(next);
+			this.hitboxesToggle = next;
+		}
 	}
 
 	private createLightingSection(): HTMLDivElement {
@@ -645,6 +670,7 @@ export class RenderSettingsPanel extends BasePanel {
 		this.renderer.renderManager?.setGamma(this.settings.gammaValue);
 		this.renderer.sceneManager.showGrid = this.settings.showGrid;
 		this.renderer.sceneManager.showAxes = this.settings.showAxes;
+		this.renderer.setEntityHitboxesVisible(this.settings.showEntityHitboxes);
 		this.applyLightIntensity("ambientLight", this.settings.ambientLightIntensity);
 		this.applyLightIntensity("directionalLight", this.settings.directionalLightIntensity);
 	}

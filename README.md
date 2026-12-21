@@ -42,7 +42,7 @@ await viewer.load("/build.litematic");
 
 - [Schem-at](https://github.com/Schem-at/schematic-renderer): Original renderer.
 - [Shulkr](https://www.shulkr.com): Design inspiration, some shader code.
-- [RexxStone](https://www.youtube.com/RexxStone): [Redstone Tweaks 2.5.6](https://modrinth.com/version/A19pA3wb) resource pack under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+- [RexxStone](https://www.youtube.com/RexxStone): [Redstone Tweaks 2.5.7](https://modrinth.com/version/qvYbloXf) resource pack under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
 ## License
 

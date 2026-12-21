@@ -440,7 +440,7 @@ class $e {
         R,
         q,
         !1
-      ), { materializeRecordMeshes: b } = await import("./index-5b130c0a.mjs").then((i) => i.V);
+      ), { materializeRecordMeshes: b } = await import("./index-f8fdf85c.mjs").then((i) => i.V);
       return s ? b(s) : [];
     }
     const e = this.device, t = performance.now(), {
@@ -835,7 +835,7 @@ class $e {
       k.setPipeline(y), k.setBindGroup(0, me(C)), k.dispatchWorkgroups(Q, Math.ceil(Y / 4), Ae), k.end(), t.queue.submit([F.finish()]), await t.queue.onSubmittedWorkDone();
     }, r = () => t.queue.writeBuffer(pe, 0, new Uint32Array(E * 2));
     try {
-      const { buildRecordTables: C, makeRecordMeshes: H, splitRecordMaterialRuns: Y } = await import("./index-5b130c0a.mjs").then((h) => h.V), F = [];
+      const { buildRecordTables: C, makeRecordMeshes: H, splitRecordMaterialRuns: Y } = await import("./index-f8fdf85c.mjs").then((h) => h.V), F = [];
       for (let h = 0; h < u; h += 16) {
         const x = Math.min(16, u - h);
         r(), await we(2, J, h, x);

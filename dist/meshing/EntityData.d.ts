@@ -28,4 +28,6 @@ export declare function isUpsideDown(id: string, data: Record<string, any>): boo
  * salmon size as the game does, or null when unknown (the caller measures the model).
  */
 export declare function hitboxHeight(id: string, data: Record<string, any>): number | null;
+export declare function hitboxScale(id: string, data: Record<string, any>): number;
+export declare function mobSize(id: string): [number, number] | null;
 //# sourceMappingURL=EntityData.d.ts.map

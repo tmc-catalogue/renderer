@@ -97,5 +97,8 @@ describe("split-pack script", () => {
 			PAINTING,
 		]);
 		expect(isOnDemand("assets/minecraft/textures/block/item_frame.png")).toBe(false);
+		expect(isOnDemand("assets/minecraft/textures/particle/bubble.png")).toBe(false);
+		expect(isOnDemand("assets/minecraft/textures/particle/bubble.png.mcmeta")).toBe(false);
+		expect(isOnDemand("assets/minecraft/textures/particle/bubble_pop_0.png")).toBe(true);
 	});
 });
