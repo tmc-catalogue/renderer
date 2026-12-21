@@ -1,4 +1,4 @@
-var ke=Object.defineProperty;var qe=(s,e,r)=>e in s?ke(s,e,{enumerable:!0,configurable:!0,writable:!0,value:r}):s[e]=r;var V=(s,e,r)=>(qe(s,typeof e!="symbol"?e+"":e,r),r);import{C as Ge,o as He,ey as Re,V as ve,gh as Ve,p as Ke,gi as Pe,gj as _e,z as je,a6 as he,g0 as Ue,M as Xe,gk as Ye}from"./SchematicRenderer-51a09564.js";const Ze=`
+var ke=Object.defineProperty;var qe=(s,e,r)=>e in s?ke(s,e,{enumerable:!0,configurable:!0,writable:!0,value:r}):s[e]=r;var V=(s,e,r)=>(qe(s,typeof e!="symbol"?e+"":e,r),r);import{C as Ge,o as He,ey as Re,V as ve,gh as Ve,p as Ke,gi as Pe,gj as _e,z as je,a6 as he,g0 as Ue,M as Xe,gk as Ye}from"./SchematicRenderer-a3d0b90a.js";const Ze=`
 in float aFace;
 in float aTexture;
 out vec2 vUv;

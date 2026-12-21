@@ -100,8 +100,6 @@ export declare class AtlasBuilder {
         textureCount: number;
         storage: string;
     }[]>;
-    private sortTexturesForPacking;
-    private packWithStrategy;
     private packTextures;
     private findNode;
     private splitNode;

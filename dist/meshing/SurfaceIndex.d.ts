@@ -10,7 +10,9 @@ export declare const surfaceSectionKey: (x: number, y: number, z: number) => str
 /** Only surface-pass cells (glass, blended blocks, portals) are retained. Empty space never allocates a dense grid. */
 export declare class SurfaceIndex {
     readonly sections: Map<string, Map<number, SurfaceCell>>;
-    private lastKey;
+    private lastX;
+    private lastY;
+    private lastZ;
     private lastSection;
     set(x: number, y: number, z: number, state: string): void;
     readonly getBlock: (x: number, y: number, z: number) => string;

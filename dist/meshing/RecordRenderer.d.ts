@@ -53,10 +53,9 @@ export declare function sectionPageCount(sections: readonly SectionRange[]): num
 /** Fresh material per mesh (uniforms carry per-mesh textures; the compiled program is
  * shared automatically by three's program cache). */
 export declare function makePullMaterial(source: boolean | THREE.Material, quad?: boolean, fallbackMap?: THREE.Texture | null): THREE.ShaderMaterial;
-/** Build the pulling meshes from a record stream. One mesh per category; each mesh gets
- *  its OWN material instance (uniforms carry per-mesh textures; three still shares the
- *  compiled program across identical ShaderMaterials). drawRange drives the draws;
- *  bounding volumes are set manually from the grid bounds. */
+/** Merge consecutive rows of the same cell if their template forms a quad.
+ * Atomic emission interleaves cells, so "consecutive" is per cell. Preserve
+ * completion order for quads and original stream order for unpaired triangles. */
 export declare function quadify(records: Uint32Array, tris: number, isQuadPair: (rowA: number, rowB: number) => {
     quad: boolean;
     corners: [number, number, number, number] | null;
@@ -68,6 +67,8 @@ export declare function quadify(records: Uint32Array, tris: number, isQuadPair: 
     triTris: number;
 };
 export declare function makeQuadIndexBuffer(maxQuads: number): THREE.BufferAttribute;
+/** Each pulling mesh gets its own material and textures for records and pages.
+ * The stream owns the template textures and the static CPU quad indices. */
 export declare function makeRecordMeshes(stream: RecordStream, atlas: THREE.Texture | null, isQuadPair?: (rowA: number, rowB: number) => {
     quad: boolean;
     corners: [number, number, number, number] | null;

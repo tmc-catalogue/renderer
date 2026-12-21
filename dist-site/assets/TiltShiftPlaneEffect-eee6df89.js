@@ -1,4 +1,4 @@
-var d=Object.defineProperty;var m=(n,o,e)=>o in n?d(n,o,{enumerable:!0,configurable:!0,writable:!0,value:e}):n[o]=e;var f=(n,o,e)=>(m(n,typeof o!="symbol"?o+"":o,e),e);import{Effect as v,EffectAttribute as l}from"./index-a9b3aa9a.js";import{a7 as i,f as g,V as s}from"./SchematicRenderer-51a09564.js";const w=`
+var d=Object.defineProperty;var m=(n,o,e)=>o in n?d(n,o,{enumerable:!0,configurable:!0,writable:!0,value:e}):n[o]=e;var f=(n,o,e)=>(m(n,typeof o!="symbol"?o+"":o,e),e);import{Effect as v,EffectAttribute as l}from"./index-2f69b0be.js";import{a7 as i,f as g,V as s}from"./SchematicRenderer-a3d0b90a.js";const w=`
 uniform mat4 invViewProjection;
 uniform vec3 focusPoint;
 uniform vec3 focusNormal;

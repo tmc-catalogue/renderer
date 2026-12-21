@@ -1,4 +1,4 @@
-import{Effect as t,BlendFunction as r}from"./index-a9b3aa9a.js";import{a7 as n}from"./SchematicRenderer-51a09564.js";class u extends t{constructor(o=2.2){super("GammaCorrectionEffect",a,{blendFunction:r.NORMAL,uniforms:new Map([["gamma",new n(o)]])})}setGamma(o){this.uniforms.get("gamma").value=o}}const a=`
+import{Effect as t,BlendFunction as r}from"./index-2f69b0be.js";import{a7 as n}from"./SchematicRenderer-a3d0b90a.js";class u extends t{constructor(o=2.2){super("GammaCorrectionEffect",a,{blendFunction:r.NORMAL,uniforms:new Map([["gamma",new n(o)]])})}setGamma(o){this.uniforms.get("gamma").value=o}}const a=`
 uniform float gamma;
 
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {

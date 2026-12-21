@@ -56,7 +56,7 @@ interface Batch {
     /** Per-vertex layer ids, for faces outside the material's sampler list. */
     layers?: number[];
 }
-/** Called once per occupied section. Work scales with surface cells, not bounds. */
-export declare function buildGlassMeshes(getBlock: GetBlock, cells: Iterable<SurfaceCell>, templates: ReadonlyMap<string, SurfaceFace[]>, materials: ReadonlyMap<string, THREE.Material>, fluid?: SurfaceFluid): THREE.Mesh[];
+/** A map is one complete SurfaceIndex section. Generic iterables may span sections. */
+export declare function buildGlassMeshes(getBlock: GetBlock, cells: Iterable<SurfaceCell> | Map<number, SurfaceCell>, templates: ReadonlyMap<string, SurfaceFace[]>, materials: ReadonlyMap<string, THREE.Material>, fluid?: SurfaceFluid): THREE.Mesh[];
 export {};
 //# sourceMappingURL=ConnectedGlass.d.ts.map

@@ -4,20 +4,29 @@ import { SchematicObject } from "./managers/SchematicObject";
 import type { ProcessedBlockGeometry, ChunkGeometryData } from "./types";
 import { Cubane } from "./cubane";
 export declare const INVISIBLE_BLOCKS: Set<string>;
+interface BatchChunk {
+    blocks: Int32Array | number[][];
+    chunk_x: number;
+    chunk_y: number;
+    chunk_z: number;
+    apronBlocks?: Int32Array;
+}
 export declare class WorldMeshBuilder {
     private schematicRenderer;
     private cubane;
     private paletteCache;
-    private paletteUsesFluidSurface;
+    private paletteEpoch;
     private instancedRenderer;
     private useInstancedRendering;
     private static nextMeshContextId;
     private readonly meshContextId;
     private nextWorkerRequest;
     private workers;
+    private sharedWorkers;
     private freeWorkers;
     private workerQueue;
     private readonly leasedWorkers;
+    private readonly workersWithPalette;
     private readonly workerWaiters;
     private disposed;
     private pendingRequests;
@@ -42,9 +51,11 @@ export declare class WorldMeshBuilder {
      * Check if GPU compute is being used
      */
     isUsingGPUCompute(): boolean;
+    private shouldPreloadWorkers;
     private initializeWorkers;
+    private addPrivateWorker;
     /**
-     * Check if using WASM mesh builder
+     * Report the configured worker backend even before the first lazy lease.
      */
     isUsingWasmMeshBuilder(): boolean;
     /**
@@ -69,8 +80,8 @@ export declare class WorldMeshBuilder {
         chunkCount: number;
     };
     static resetStats(): void;
-    private batchPendingChunks;
-    private batchFinishRequests;
+    private batchRequests;
+    private readonly batchYields;
     private handleWorkerMessage;
     private returnWorker;
     private newWorkerRequestId;
@@ -84,37 +95,28 @@ export declare class WorldMeshBuilder {
      * Call this when textures/materials change (e.g., resource pack change).
      */
     invalidateCache(): void;
+    private releasePalette;
+    private releaseWorkerContext;
     private releasePaletteBlocks;
-    /** Palette models that came from the persistent cache, reusable by later passes. */
-    private cachedModels;
     private materialFromRecipe;
+    private hasCurrentAssets;
     /** A block model, replayed from the palette cache when the palette pass found one. */
     getBlockModel(state: string): Promise<THREE.Object3D | null>;
     precomputePaletteGeometries(palette: any[], fluidSurface?: boolean): Promise<void>;
+    private ensureWorkerPalette;
     private getFreeWorker;
     private buildChunkWithWorker;
-    /**
-     * Process all chunks in batch mode - returns merged meshes
-     * instead of one mesh per chunk. This reduces main thread work significantly.
-     *
-     * CRITICAL: We split into sub-batches to avoid creating meshes that are too large.
-     * Without this, a 256³ schematic creates 3 meshes with millions of vertices = crash.
-     *
-     * @param allChunks - Iterator or array of chunk data
-     * @param onProgress - Optional progress callback
-     * @returns Promise with merged meshes
-     */
-    processChunksBatched(allChunks: Array<{
-        blocks: Int32Array | number[][];
-        chunk_x: number;
-        chunk_y: number;
-        chunk_z: number;
-        apronBlocks?: Int32Array;
-    }>, onProgress?: (processed: number, total: number) => void): Promise<THREE.Mesh[]>;
+    private batchRequest;
+    private batchEngine;
+    private yieldBetweenBatches;
+    private accumulateChunk;
+    /** Merge chunks in fixed groups to bound intermediate and final mesh sizes. */
+    processChunksBatched(allChunks: BatchChunk[], onProgress?: (processed: number, total: number) => void): Promise<THREE.Mesh[]>;
     /**
      * Helper to create Three.js meshes from a batch result
      */
     private createMeshesFromBatchResult;
+    private batchNormalAttribute;
     /**
      * OPTIMIZATION: Sort geometry data by material index to merge groups
      * This reduces draw calls from N_blocks to N_materials per mesh
@@ -175,4 +177,5 @@ export declare class WorldMeshBuilder {
     renderSchematicInstanced(schematicObject: SchematicObject): Promise<void>;
     dispose(): void;
 }
+export {};
 //# sourceMappingURL=WorldMeshBuilder.d.ts.map

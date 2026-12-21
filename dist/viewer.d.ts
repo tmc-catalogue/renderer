@@ -259,6 +259,7 @@ export declare class SchematicViewer {
      */
     pickBlock(clientX: number, clientY: number): PickedBlock | null;
     private describeBlock;
+    private readPickedEntity;
     highlightBlock(position: {
         x: number;
         y: number;
