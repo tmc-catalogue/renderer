@@ -3,7 +3,10 @@ import { hasEntityModel, loadEntityModel, loadEntityModelData } from "../cubane/
 import { getBlockDisplay } from "../viewer/MaterialItems";
 import {
 	applyDisplayTransform,
+	componentText,
 	decodeEntityNbt,
+	hitboxHeight,
+	isUpsideDown,
 	modelName,
 	vanillaId,
 	vector,
@@ -39,12 +42,6 @@ const missiles: Record<string, string> = {
 	firework_rocket: "firework_rocket",
 	firework: "firework_rocket",
 };
-function textContent(value: any): string {
-	if (Array.isArray(value)) return value.map(textContent).join("");
-	if (typeof value === "object" && value)
-		return String(value.text ?? value.translate ?? "") + textContent(value.extra);
-	return String(value ?? "");
-}
 
 function orientFrame(group: THREE.Group, data: Data) {
 	const facing = data.Facing ?? data.facing;
@@ -70,6 +67,25 @@ function poseStand(model: THREE.Object3D, data: Data) {
 		if (vector(angles, 3))
 			part.rotation.set(-radians(angles[0]), -radians(angles[1]), radians(angles[2]), "ZYX");
 	});
+}
+
+/**
+ * Dinnerbone and Grumm: as LivingEntityRenderer does after the body yaw, lift by the
+ * hitbox height plus 0.1 and turn half a turn around the facing (local Z) axis.
+ * Without a known hitbox the model's own height stands in for it.
+ */
+function flip(root: THREE.Group, height: number | null) {
+	if (!root.children.length) return;
+	const turned = new THREE.Group();
+	turned.name = "upside_down";
+	turned.add(...root.children);
+	if (height == null) {
+		const box = new THREE.Box3().setFromObject(turned, true);
+		height = box.isEmpty() ? 0 : Math.max(0, box.max.y);
+	}
+	turned.position.y = height + 0.1;
+	turned.rotation.z = Math.PI;
+	root.add(turned);
 }
 
 // Geometries and materials are shared within this build only. SchematicObject
@@ -201,7 +217,7 @@ export class SchematicEntities {
 				/* Plain text */
 			}
 		}
-		const lines = textContent(text).slice(0, 4096).split("\n").slice(0, 64);
+		const lines = componentText(text).slice(0, 4096).split("\n").slice(0, 64);
 		const canvas = document.createElement("canvas");
 		const ctx = canvas.getContext("2d")!;
 		ctx.font = "32px monospace";
@@ -556,6 +572,7 @@ export class SchematicEntities {
 		const [yaw, pitch] = vector(data.Rotation, 2) ? data.Rotation : [0, 0];
 		root.rotation.set(radians(pitch), -radians(yaw), 0, "YXZ");
 		await this.visual(root, id, data);
+		if (isUpsideDown(id, data)) flip(root, hitboxHeight(id, data));
 		if (depth < 16 && Array.isArray(data.Passengers)) {
 			const height = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3()).y;
 			for (const [index, rider] of data.Passengers.entries()) {
