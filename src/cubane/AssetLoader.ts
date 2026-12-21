@@ -4,6 +4,7 @@ import { AnimatedTextureManager } from "./AnimatedTextureManager";
 import { TintManager } from "./TintManager";
 import { BlockModel, BlockStateDefinition } from "./types";
 import { AtlasBuilder } from "./AtlasBuilder";
+import type { RemotePackAssets } from "./RemotePackAssets";
 import { ResourcePackManager } from "./ResourcePackManager";
 import { createFluidFrameTexture, tintWaterPixels, WATER_OPACITY } from "../meshing/WaterTextures";
 import type { FluidTextures } from "../meshing/WaterMesher";
@@ -87,6 +88,18 @@ export class AssetLoader {
 		manager.setAtlasRebuildCallback(async () => {
 			await this.rebuildFromPackManager();
 		});
+	}
+
+	/** Vanilla files kept out of the pack zip, fetched when first asked for. */
+	private remoteAssets: RemotePackAssets | null = null;
+
+	/**
+	 * Serve files missing from every loaded pack from a split pack's on-demand folder
+	 * (see scripts/split-pack.mjs). They rank below all packs, as the vanilla base does.
+	 */
+	public setRemoteAssets(assets: RemotePackAssets | null): void {
+		this.remoteAssets = assets;
+		this.stringCache.clear();
 	}
 
 	/** Identifies the enabled pack stack; empty until packs are hashed. */
@@ -298,6 +311,20 @@ export class AssetLoader {
 			}
 		}
 
+		const remote = this.remoteAssets;
+		if (remote?.has(resourceZipPath(path))) {
+			try {
+				const content = await remote.text(resourceZipPath(path));
+				if (generation !== this.resourceGeneration) return this.getResourceString(path, silent);
+				if (content !== undefined) {
+					this.stringCache.set(cacheKey, content);
+					return content;
+				}
+			} catch (error) {
+				if (!silent) console.error(`Error fetching ${path}:`, error);
+			}
+		}
+
 		if (!silent) {
 			console.warn(`Resource not found: ${path}`);
 		}
@@ -312,7 +339,12 @@ export class AssetLoader {
 			const file = zip.file(filename);
 			return file ? [file] : [];
 		});
-		const reads = await Promise.allSettled(files.map((file) => file.async("string")));
+		const reads = await Promise.allSettled([
+			...files.map((file) => file.async("string")),
+			...(this.remoteAssets?.has(filename)
+				? [this.remoteAssets.text(filename).then((text) => text ?? Promise.reject())]
+				: []),
+		]);
 		if (generation !== this.resourceGeneration && !this.disposed) {
 			return this.getResourceStrings(path);
 		}
@@ -332,6 +364,15 @@ export class AssetLoader {
 				} catch (error) {
 					console.warn(`Error reading ${path} from pack ${packId}:`, error);
 				}
+			}
+		}
+
+		const zipPath = resourceZipPath(path);
+		if (this.remoteAssets?.has(zipPath)) {
+			try {
+				return await this.remoteAssets.blob(zipPath);
+			} catch (error) {
+				console.warn(`Error fetching ${path}:`, error);
 			}
 		}
 

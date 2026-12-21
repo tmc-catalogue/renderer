@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { BlockModel, BlockStateDefinition } from "./types";
+import type { RemotePackAssets } from "./RemotePackAssets";
 import { ResourcePackManager } from "./ResourcePackManager";
 import type { FluidTextures } from "../meshing/WaterMesher";
 export declare class AssetLoader {
@@ -31,6 +32,13 @@ export declare class AssetLoader {
      * Connect to a ResourcePackManager for managed pack loading
      */
     setPackManager(manager: ResourcePackManager): void;
+    /** Vanilla files kept out of the pack zip, fetched when first asked for. */
+    private remoteAssets;
+    /**
+     * Serve files missing from every loaded pack from a split pack's on-demand folder
+     * (see scripts/split-pack.mjs). They rank below all packs, as the vanilla base does.
+     */
+    setRemoteAssets(assets: RemotePackAssets | null): void;
     /** Identifies the enabled pack stack; empty until packs are hashed. */
     getResourcePackHash(): string;
     /**

@@ -52,6 +52,17 @@ export interface SchematicViewerOptions {
 	controls?: ViewerControls;
 	/** Optional URL of a vanilla resource pack zip; without it blocks use placeholder textures. */
 	vanillaPackUrl?: string;
+	/**
+	 * With a split pack (scripts/split-pack.mjs), the URL of its pack-assets/ folder:
+	 * vanillaPackUrl then points at the smaller core zip and the rest loads on demand.
+	 */
+	vanillaPackAssetsUrl?: string;
+	/**
+	 * Resource packs applied over the vanilla pack, the one on top first. They are
+	 * fetched with it and added before the first texture atlas is built, so the atlas
+	 * is built once for the whole stack. A pack the user already has keeps its place.
+	 */
+	packs?: Array<{ name: string; url: string }>;
 	/** Scene background color (default 0x0f1117). */
 	background?: string | number;
 	onStatus?: (status: ViewerStatus) => void;
@@ -220,19 +231,23 @@ export class SchematicViewer {
 		this.container.appendChild(canvas);
 		this.canvas = canvas;
 
-		const defaultPacks: Record<string, () => Promise<Blob>> = {};
+		const defaultPacks: Record<string, { load: () => Promise<Blob>; priority?: number }> = {};
+		// cache: "no-cache" — revalidate with the server's etag on every boot.
+		// Default packs are hash-compared against the stored blob (see
+		// ResourcePackManager), but that comparison is useless if fetch()
+		// serves a stale pack.zip from the browser HTTP cache (max-age).
+		const download = (url: string, name: string) => async () => {
+			const res = await fetch(url, { cache: "no-cache" });
+			if (!res.ok) throw new Error(`${name} fetch failed: ${res.status}`);
+			return await res.blob();
+		};
 		const packUrl = this.options.vanillaPackUrl;
-		if (packUrl) {
-			defaultPacks.vanillaPack = async () => {
-				// cache: "no-cache" — revalidate with the server's etag on every boot.
-				// The default pack is hash-compared against the stored blob (see
-				// ResourcePackManager), but that comparison is useless if fetch()
-				// serves a stale pack.zip from the browser HTTP cache (max-age).
-				const res = await fetch(packUrl, { cache: "no-cache" });
-				if (!res.ok) throw new Error(`vanillaPack fetch failed: ${res.status}`);
-				return await res.blob();
-			};
-		}
+		if (packUrl) defaultPacks.vanillaPack = { load: download(packUrl, "vanillaPack") };
+		// Lower priorities sit on top of vanilla's 0; the first pack listed is the top one.
+		const extra = this.options.packs ?? [];
+		extra.forEach(({ name, url }, i) => {
+			defaultPacks[name] = { load: download(url, name), priority: i - extra.length };
+		});
 
 		const renderer: any = new SchematicRenderer(
 			canvas,
@@ -244,6 +259,7 @@ export class SchematicViewer {
 				singleSchematicMode: true, // loadSchematic auto-removes the previous build
 				enableDragAndDrop: false, // the page provides its own drop handler
 				wasmMeshBuilderOptions: { enabled: true, greedyMeshingEnabled: false },
+				vanillaPackAssetsUrl: this.options.vanillaPackAssetsUrl,
 				...(this.options.rendererOptions || {}),
 			} as any
 		);

@@ -3,6 +3,7 @@ import wasm from 'vite-plugin-wasm';
 import path from 'path';
 import fs from 'fs';
 import { entityModels } from './scripts/entity-models-plugin.mjs';
+import { writeSplitPack } from './scripts/split-pack.mjs';
 import { fileURLToPath } from 'url';
 
 const pagesRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'test/pages');
@@ -45,7 +46,21 @@ export default defineConfig({
   },
   // no topLevelAwait polyfill plugin: it crashes this build (@swc "missing field type"),
   // and testers run modern Chrome where top-level await is native
-  plugins: [entityModels(path.resolve(pagesRoot, '../../src/cubane/models.json')), wasmInlinePlugin(), wasm()],
+  plugins: [
+    entityModels(path.resolve(pagesRoot, '../../src/cubane/models.json')),
+    wasmInlinePlugin(),
+    wasm(),
+    {
+      // The viewer pages load this split copy of pack.zip: a core zip plus
+      // pack-assets/ files fetched only when a schematic needs them.
+      name: 'split-vanilla-pack',
+      apply: 'build',
+      async closeBundle() {
+        const out = path.resolve(pagesRoot, '../../dist-site');
+        await writeSplitPack(path.resolve(pagesRoot, '../public/pack.zip'), out, { coreName: 'pack-core.zip' });
+      },
+    },
+  ],
   define: {
     'process.env': {},
     global: 'globalThis',
