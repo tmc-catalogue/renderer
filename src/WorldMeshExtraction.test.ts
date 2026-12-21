@@ -761,6 +761,7 @@ describe("palette mesh extraction", () => {
 		"blue_stained_glass_pane",
 		"nether_portal",
 		"end_portal",
+		"end_gateway",
 	])(
 		"leaves %s to the shared surface pass instead of emitting duplicate templates",
 		async (name) => {

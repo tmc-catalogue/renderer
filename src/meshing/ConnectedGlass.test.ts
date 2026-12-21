@@ -327,6 +327,7 @@ describe("connected glass surfaces", () => {
 	it("only takes ownership of glass, blended full blocks and actual portal blocks", () => {
 		expect(isSurfaceBlock("minecraft:nether_portal[axis=z]")).toBe(true);
 		expect(isSurfaceBlock("minecraft:end_portal")).toBe(true);
+		expect(isSurfaceBlock("minecraft:end_gateway")).toBe(true);
 		expect(isSurfaceBlock("minecraft:slime_block")).toBe(true);
 		expect(isSurfaceBlock("minecraft:honey_block")).toBe(true);
 		expect(isSurfaceBlock("minecraft:end_portal_frame[eye=true]")).toBe(false);
@@ -429,6 +430,19 @@ describe("connected glass surfaces", () => {
 });
 
 describe("End portals", () => {
+	it("renders all six gateway faces and clips them as one cell", () => {
+		const mesh = buildEndPortalMesh(
+			[{ x: 4, y: 8, z: 2, state: "minecraft:end_gateway" }],
+			makeEndPortalMaterial(new THREE.Texture(), new THREE.Texture()),
+			false
+		)!;
+		expect(mesh.geometry.getAttribute("position").count).toBe(36);
+		expect([...mesh.geometry.getAttribute("aCellY").array]).toEqual(Array(36).fill(8));
+		const bounds = mesh.geometry.boundingBox!;
+		expect(bounds.min.toArray()).toEqual([3.5, 7.5, 1.5]);
+		expect(bounds.max.toArray()).toEqual([4.5, 8.5, 2.5]);
+		expect(mesh.userData.animatedSurface).toBe(false);
+	});
 	it("creates a continuous, opaque, double-sided surface at the portal height", () => {
 		const mesh = buildEndPortalMesh(
 			[0, 1].map((x) => ({ x, y: 0, z: 0, state: "minecraft:end_portal" })),

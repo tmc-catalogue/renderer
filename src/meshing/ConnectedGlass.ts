@@ -23,7 +23,7 @@ export function isSurfaceBlock(state: string): boolean {
 	return (
 		glassName.test(name) ||
 		halfTransparentName.test(name) ||
-		/^(nether_portal|end_portal)$/.test(name)
+		/^(nether_portal|end_portal|end_gateway)$/.test(name)
 	);
 }
 

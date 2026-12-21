@@ -1,7 +1,33 @@
 import * as THREE from "three";
 import type { SurfaceCell } from "./SurfaceIndex";
 
-/** End portal block models contain no elements: the block entity supplies this surface. */
+export function endSurfaceKind(state: string): "end_portal" | "end_gateway" | undefined {
+	const name = state.split("[", 1)[0].replace(/^minecraft:/, "");
+	if (name === "end_portal" || name === "end_gateway") return name;
+}
+
+// A gateway displays the same projected sky on all six sides of its cell.
+const gatewayFaces = [
+	[0, 1, 2, 3],
+	[4, 5, 6, 7],
+	[0, 1, 5, 4],
+	[2, 3, 7, 6],
+	[0, 3, 7, 4],
+	[1, 2, 6, 5],
+];
+const corners = [
+	[-0.5, -0.5, -0.5],
+	[-0.5, -0.5, 0.5],
+	[0.5, -0.5, 0.5],
+	[0.5, -0.5, -0.5],
+	[-0.5, 0.5, -0.5],
+	[-0.5, 0.5, 0.5],
+	[0.5, 0.5, 0.5],
+	[0.5, 0.5, -0.5],
+];
+const triangles = [0, 1, 3, 1, 2, 3];
+
+/** End portal and gateway models contain no elements: the block entity supplies the surface. */
 export function buildEndPortalMesh(
 	cells: Iterable<SurfaceCell>,
 	material: THREE.ShaderMaterial,
@@ -11,19 +37,16 @@ export function buildEndPortalMesh(
 		cellY: number[] = [];
 	let minY = Infinity;
 	for (const { x, y, z, state } of cells) {
-		if (state !== "minecraft:end_portal") continue;
+		const kind = endSurfaceKind(state);
+		if (!kind) continue;
 		minY = Math.min(minY, y);
-		for (const [dx, dz] of [
-			[-0.5, -0.5],
-			[-0.5, 0.5],
-			[0.5, -0.5],
-			[-0.5, 0.5],
-			[0.5, 0.5],
-			[0.5, -0.5],
-		]) {
-			positions.push(x + dx, y + 0.25, z + dz);
-			cellY.push(y);
-		}
+		const gateway = kind === "end_gateway";
+		for (const face of gateway ? gatewayFaces : [gatewayFaces[0]])
+			for (const index of triangles) {
+				const [dx, dy, dz] = corners[face[index]];
+				positions.push(x + dx, y + (gateway ? dy : 0.25), z + dz);
+				cellY.push(y);
+			}
 	}
 	if (!positions.length) return null;
 	const geometry = new THREE.BufferGeometry();

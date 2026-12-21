@@ -39,7 +39,7 @@ import {
 	affectedSurfaceSections,
 	surfaceCellVisible,
 } from "../meshing/SurfaceIndex";
-import { buildEndPortalMesh, makeEndPortalMaterial } from "../meshing/EndPortal";
+import { buildEndPortalMesh, endSurfaceKind, makeEndPortalMaterial } from "../meshing/EndPortal";
 import { fluidPaletteStates } from "../meshing/FluidStateLookup";
 import {
 	SchematicBlocks,
@@ -151,7 +151,7 @@ export class SchematicObject extends EventEmitter {
 			mesh.updateWorldMatrix(false, false);
 			this.surfaceViewBox.copy(mesh.geometry.boundingBox!);
 			if (clip && clip.x > 0.5)
-				this.surfaceViewBox.max.y = Math.min(this.surfaceViewBox.max.y, Math.floor(clip.y) + 0.25);
+				this.surfaceViewBox.max.y = Math.min(this.surfaceViewBox.max.y, Math.floor(clip.y) + 0.5);
 			this.surfaceViewBox.applyMatrix4(mesh.matrixWorld);
 			if (frustum.intersectsBox(this.surfaceViewBox)) return true;
 		}
@@ -2228,7 +2228,7 @@ export class SchematicObject extends EventEmitter {
 		const cubane = this.schematicRenderer.cubane;
 		const loader = cubane.getAssetLoader();
 		for (const state of new Set(states)) {
-			if (state === "minecraft:end_portal") {
+			if (endSurfaceKind(state)) {
 				if (!this.endPortalMaterial) {
 					const modernPortal = "entity/end_portal/end_portal";
 					const portalPath = (await loader.getResourceBlob?.(`textures/${modernPortal}.png`))
