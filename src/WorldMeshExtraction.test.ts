@@ -26,6 +26,7 @@ import { buildChestBlockMesh } from "./meshing/ChestModels";
 import { AssetLoader } from "./cubane/AssetLoader";
 import { MeshBuilderWorkerRuntime } from "./workers/MeshBuilderWorkerRuntime";
 import { getSharedMemoryPool } from "./workers/SharedMemoryManager";
+import * as paletteCache from "./meshing/PaletteCache";
 
 interface PaletteDescriptor {
 	index: number;
@@ -48,7 +49,8 @@ function createBuilder(
 	getBlockMesh: (state: string) => Promise<THREE.Object3D>,
 	maxWorkers = 1,
 	wasm = false,
-	options: SchematicRenderer["options"] = {}
+	options: SchematicRenderer["options"] = {},
+	assets = { getResourcePackHash: () => "", getResourceGeneration: () => 0 }
 ) {
 	options.gpuComputeOptions = { enabled: false };
 	options.wasmMeshBuilderOptions = { enabled: wasm, maxWorkers };
@@ -57,7 +59,7 @@ function createBuilder(
 		{
 			getBlockMesh,
 			getBlockOptimizationData: async () => null,
-			getAssetLoader: () => ({ getResourcePackHash: () => "" }),
+			getAssetLoader: () => assets,
 		} as unknown as Cubane
 	);
 	builders.push(builder);
@@ -141,7 +143,7 @@ describe("shared mesh worker lifetime", () => {
 					},
 				} as SchematicRenderer,
 				{
-					getAssetLoader: () => ({ getResourcePackHash: () => "" }),
+					getAssetLoader: () => ({ getResourcePackHash: () => "", getResourceGeneration: () => 0 }),
 				} as unknown as Cubane
 			);
 			builders.push(builder);
@@ -550,6 +552,106 @@ describe("batched mesh scheduling", () => {
 			}
 		}
 	);
+});
+
+describe("palette model lifetime", () => {
+	const name = "minecraft:custom_host";
+	const palette = [{ name }];
+	// An empty model with a distinct root transform exercises the real replay path.
+	const hit = new Map([
+		[
+			paletteCache.paletteCacheKey(name, "plains", false),
+			{ matrix: new THREE.Matrix4().makeTranslation(1, 0, 0).toArray(), parts: [] },
+		],
+	]);
+
+	function setup() {
+		const assets = {
+			getResourcePackHash: vi.fn(() => "A"),
+			getResourceGeneration: vi.fn(() => 1),
+		};
+		const fresh = box();
+		const getMesh = vi.fn(async () => fresh);
+		const builder = createBuilder(getMesh, 1, false, {}, assets);
+		const read = vi.spyOn(paletteCache, "readCachedStates").mockResolvedValue(new Map());
+		return { builder, assets, fresh, read, getMesh };
+	}
+
+	it("uses a fresh model for the same state after a warm pack A hit and cold pack B miss", async () => {
+		const { builder, assets, fresh, read, getMesh } = setup();
+		read.mockResolvedValueOnce(hit);
+		await builder.precomputePaletteGeometries(palette);
+		expect((await builder.getBlockModel(name))?.position.x).toBe(1);
+		expect(getMesh).not.toHaveBeenCalled();
+
+		assets.getResourcePackHash.mockReturnValue("B");
+		await builder.precomputePaletteGeometries(palette);
+		expect(read).toHaveBeenLastCalledWith(paletteCache.paletteCacheGeneration("B"), [
+			...hit.keys(),
+		]);
+		expect(await builder.getBlockModel(name)).toBe(fresh);
+	});
+
+	it("drops replayed models on palette replacement and explicit invalidation", async () => {
+		const { builder, fresh, read } = setup();
+		read.mockResolvedValueOnce(hit);
+		await builder.precomputePaletteGeometries(palette);
+		await builder.precomputePaletteGeometries([]);
+		expect(await builder.getBlockModel(name)).toBe(fresh);
+		read.mockResolvedValueOnce(hit);
+		await builder.precomputePaletteGeometries(palette);
+		builder.invalidateCache();
+		expect(await builder.getBlockModel(name)).toBe(fresh);
+	});
+
+	it("skips replay after the atlas generation changes within the same pack", async () => {
+		const { builder, assets, fresh, read } = setup();
+		read.mockResolvedValueOnce(hit);
+		await builder.precomputePaletteGeometries(palette);
+		assets.getResourceGeneration.mockReturnValue(2);
+		expect(await builder.getBlockModel(name)).toBe(fresh);
+		await builder.precomputePaletteGeometries(palette);
+		expect(read).toHaveBeenCalledTimes(2);
+	});
+
+	it("discards replayed models if worker setup fails", async () => {
+		const { builder, fresh, read } = setup();
+		read.mockResolvedValueOnce(hit);
+		postMessage.mockImplementationOnce(() => {
+			throw new Error("clone failed");
+		});
+		await expect(builder.precomputePaletteGeometries(palette)).rejects.toThrow("clone failed");
+		expect(await builder.getBlockModel(name)).toBe(fresh);
+		expect(builder.getPaletteStats().isReady).toBe(false);
+	});
+
+	it.each(["invalidate", "dispose"])("discards an old pending read on %s", async (action) => {
+		const { builder, fresh, read } = setup();
+		let resume!: () => void;
+		const delayed = new Promise<typeof hit>((resolve) => {
+			resume = () => resolve(hit);
+		});
+		const waiting = new Promise<void>((resolve) => {
+			read.mockImplementationOnce(() => {
+				resolve();
+				return delayed;
+			});
+		});
+		const old = builder.precomputePaletteGeometries(palette);
+		await waiting;
+		if (action === "dispose") builder.dispose();
+		else {
+			builder.invalidateCache();
+			await builder.precomputePaletteGeometries(palette);
+		}
+		resume();
+		await expect(old).rejects.toThrow(action === "dispose" ? /disposed/ : /invalidated/);
+		if (action === "dispose") expect(builder.getPaletteStats().isReady).toBe(false);
+		else {
+			expect(await builder.getBlockModel(name)).toBe(fresh);
+			expect(paletteSentToWorker()).toHaveLength(1);
+		}
+	});
 });
 
 describe("palette mesh extraction", () => {

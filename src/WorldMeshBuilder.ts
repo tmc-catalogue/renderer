@@ -71,6 +71,13 @@ function convertInt8NormalsToFloat32(int8Normals: Int8Array): Float32Array {
 
 type BatchReply = "batchEngine" | "chunkAccumulated" | "batchFinished";
 
+interface ActivePalette extends PaletteCache {
+	packHash: string;
+	resourceGeneration: number;
+	fluidSurface: boolean;
+	cachedModels: Map<string, CachedState>;
+}
+
 interface BatchChunk {
 	blocks: Int32Array | number[][];
 	chunk_x: number;
@@ -84,8 +91,8 @@ export class WorldMeshBuilder {
 	// @ts-ignore
 	private schematicRenderer: SchematicRenderer;
 	private cubane: Cubane;
-	private paletteCache: PaletteCache | null = null;
-	private paletteUsesFluidSurface = false;
+	private paletteCache: ActivePalette | null = null;
+	private paletteEpoch = 0;
 	private instancedRenderer: InstancedBlockRenderer | null = null;
 	private useInstancedRendering: boolean = false;
 
@@ -488,6 +495,12 @@ export class WorldMeshBuilder {
 	 * Call this when textures/materials change (e.g., resource pack change).
 	 */
 	public invalidateCache(): void {
+		// Explicit invalidation also cancels precomputes still awaiting assets.
+		this.paletteEpoch++;
+		this.releasePalette();
+	}
+
+	private releasePalette(): void {
 		console.log("[WorldMeshBuilder] Invalidating cache");
 		// The next palette may need fewer workers or none. Drop the old copies
 		// now, including their WASM engines. dispose() already cleans up the pool.
@@ -496,6 +509,7 @@ export class WorldMeshBuilder {
 		}
 		this.workersWithPalette.clear();
 		if (this.paletteCache) {
+			this.paletteCache.cachedModels.clear();
 			this.releasePaletteBlocks(this.paletteCache.blockData);
 			this.paletteCache = null;
 		}
@@ -520,26 +534,44 @@ export class WorldMeshBuilder {
 		}
 	}
 
-	/** Palette models that came from the persistent cache, reusable by later passes. */
-	private cachedModels = new Map<string, CachedState>();
 	private materialFromRecipe = (recipe: FaceMaterialRecipe) =>
 		this.cubane.getBlockMeshBuilder().materialFromRecipe(recipe);
 
+	private hasCurrentAssets(packHash: string, resourceGeneration: number): boolean {
+		const assets = this.cubane.getAssetLoader();
+		return (
+			assets.getResourcePackHash() === packHash &&
+			assets.getResourceGeneration() === resourceGeneration
+		);
+	}
+
 	/** A block model, replayed from the palette cache when the palette pass found one. */
 	public async getBlockModel(state: string): Promise<THREE.Object3D | null> {
-		const cached = this.cachedModels.get(state);
-		if (cached) return replayCachedModel(cached, this.materialFromRecipe);
+		const palette = this.paletteCache;
+		const cached = palette?.cachedModels.get(state);
+		if (cached && palette && this.hasCurrentAssets(palette.packHash, palette.resourceGeneration))
+			return replayCachedModel(cached, this.materialFromRecipe);
 		return this.cubane.getBlockMesh(state, "plains", true);
 	}
 
 	public async precomputePaletteGeometries(palette: any[], fluidSurface = false): Promise<void> {
 		if (this.disposed) throw new Error("Mesh builder disposed");
 		performanceMonitor.startOperation("precomputePaletteGeometries");
+		const assets = this.cubane.getAssetLoader();
+		const packHash = assets.getResourcePackHash();
+		const resourceGeneration = assets.getResourceGeneration();
+		const epoch = this.paletteEpoch;
+		const invalidated = () =>
+			this.disposed ||
+			epoch !== this.paletteEpoch ||
+			!this.hasCurrentAssets(packHash, resourceGeneration);
 
 		// Check if palette is effectively the same
 		if (
 			this.paletteCache?.isReady &&
-			this.paletteUsesFluidSurface === fluidSurface &&
+			this.paletteCache.packHash === packHash &&
+			this.paletteCache.resourceGeneration === resourceGeneration &&
+			this.paletteCache.fluidSurface === fluidSurface &&
 			this.paletteCache.palette.length === palette.length
 		) {
 			// Palette indices are part of the geometry contract; matching endpoints
@@ -560,7 +592,7 @@ export class WorldMeshBuilder {
 
 		// Reset stats on start
 		WorldMeshBuilder.resetStats();
-		if (this.paletteCache) this.invalidateCache();
+		if (this.paletteCache) this.releasePalette();
 
 		// Re-initialize GPU compute if it was disposed (e.g., during cleanup between runs)
 		// This must happen BEFORE worker initialization to allow GPU to take precedence
@@ -575,9 +607,16 @@ export class WorldMeshBuilder {
 			// Only initialize workers if GPU is not being used
 			this.initializeWorkers();
 		}
-		if (this.disposed) throw new Error("Mesh builder disposed");
-
 		const paletteBlockData: PaletteBlockData[] = new Array(palette.length);
+		const checkPalette = () => {
+			if (!invalidated()) return;
+			this.releasePaletteBlocks(paletteBlockData);
+			throw new Error(
+				this.disposed ? "Mesh builder disposed" : "Palette invalidated during precompute"
+			);
+		};
+		checkPalette();
+
 		const globalMaterialMap = new Map<string, number>();
 		const globalMaterials: THREE.Material[] = [];
 		const paletteGeometryData: any[] = [];
@@ -591,7 +630,6 @@ export class WorldMeshBuilder {
 			}
 		} catch {}
 
-		const packHash = this.cubane.getAssetLoader().getResourcePackHash();
 		const cacheGeneration = packHash ? paletteCacheGeneration(packHash) : "";
 		const cacheKeys = palette.map((entry) =>
 			paletteCacheKey(this.createBlockStringFromPaletteEntry(entry), "plains", fluidSurface)
@@ -600,6 +638,7 @@ export class WorldMeshBuilder {
 			? await readCachedStates(cacheGeneration, cacheKeys)
 			: new Map<string, CachedState>();
 		const freshStates: Array<[string, CachedState]> = [];
+		const cachedModels = new Map<string, CachedState>();
 
 		// Process all palette entries
 		const CONCURRENCY_LIMIT = 8;
@@ -615,7 +654,6 @@ export class WorldMeshBuilder {
 				const cached = cachedStates.get(cacheKeys[index]);
 				let extractedGeometries: ProcessedBlockGeometry[];
 				if (cached) {
-					this.cachedModels.set(blockString, cached);
 					extractedGeometries = await replayCachedState(cached, this.materialFromRecipe);
 				} else {
 					// Get geometry from Cubane (Main Thread)
@@ -628,7 +666,7 @@ export class WorldMeshBuilder {
 						cubaneObj && cacheGeneration && cacheableState(cubaneObj, extractedGeometries);
 					if (state) freshStates.push([cacheKeys[index], state]);
 				}
-				if (this.disposed) return;
+				if (invalidated()) return;
 
 				// Create material groups for this block type
 				const materialGroups: PaletteMaterialGroup[] = [];
@@ -756,13 +794,14 @@ export class WorldMeshBuilder {
 						geometries: geometryData,
 					});
 				}
+				if (cached) cachedModels.set(blockString, cached);
 			} catch (error) {
 				console.warn(`Error processing palette index ${index}:`, error);
 			}
 		};
 
 		// Process with concurrency limit
-		while (!this.disposed && (currentIndex < palette.length || workerPromises.length > 0)) {
+		while (!invalidated() && (currentIndex < palette.length || workerPromises.length > 0)) {
 			while (workerPromises.length < CONCURRENCY_LIMIT && currentIndex < palette.length) {
 				const index = currentIndex++;
 				const promise = processBlock(index).then(() => {
@@ -778,14 +817,14 @@ export class WorldMeshBuilder {
 				break;
 			}
 		}
-		if (this.disposed) {
-			this.releasePaletteBlocks(paletteBlockData);
-			throw new Error("Mesh builder disposed");
-		}
+		checkPalette();
 		if (freshStates.length) void writeCachedStates(cacheGeneration, freshStates);
 
-		this.paletteUsesFluidSurface = fluidSurface;
-		this.paletteCache = {
+		const nextPalette: ActivePalette = {
+			packHash,
+			resourceGeneration,
+			fluidSurface,
+			cachedModels,
 			// Snapshot caller-owned entries, including nested properties, to detect in-place edits.
 			palette: palette.map((entry) => ({
 				...entry,
@@ -797,12 +836,7 @@ export class WorldMeshBuilder {
 			isReady: true,
 		};
 
-		// Wait for GPU init to complete
-		if (this.gpuInitPromise) {
-			await this.gpuInitPromise;
-		}
-
-		// Upload to GPU if using GPU compute, otherwise broadcast to workers
+		// Upload to GPU if using GPU compute.
 		if (this.useGPUCompute && this.computeMeshBuilder) {
 			// Legacy chunk compute emits one material group (index 0). Keep that
 			// optimization only for equivalent single-material opaque palettes;
@@ -818,7 +852,13 @@ export class WorldMeshBuilder {
 						d.geometries.every((g: any) => g.category === "solid")
 				)
 			) {
-				await this.computeMeshBuilder.uploadPaletteData(this.paletteCache);
+				try {
+					await this.computeMeshBuilder.uploadPaletteData(nextPalette);
+				} catch (error) {
+					this.releasePaletteBlocks(paletteBlockData);
+					throw error;
+				}
+				checkPalette();
 			} else {
 				this.useGPUCompute = false;
 				this.initializeWorkers();
@@ -844,12 +884,15 @@ export class WorldMeshBuilder {
 					}));
 			} catch {}
 		}
+		// Another concurrent precompute may have published a palette while we awaited models.
+		if (this.paletteCache) this.releasePalette();
+		this.paletteCache = nextPalette;
 		try {
 			if (this.shouldPreloadWorkers()) {
 				for (const worker of this.workers) this.ensureWorkerPalette(worker);
 			}
 		} catch (error) {
-			this.invalidateCache();
+			this.releasePalette();
 			throw error;
 		}
 	}

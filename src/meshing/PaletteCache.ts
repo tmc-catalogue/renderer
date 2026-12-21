@@ -60,17 +60,31 @@ const done = (transaction: IDBTransaction) =>
 		transaction.onerror = transaction.onabort = () => reject(transaction.error);
 	});
 
-/** The store holds one pack stack's models; another stack or version clears it. */
-async function ensureGeneration(db: IDBDatabase, generation: string): Promise<void> {
-	const read = db.transaction(META, "readonly").objectStore(META).get("generation");
-	const current = await new Promise((resolve) => {
-		read.onsuccess = () => resolve(read.result);
-		read.onerror = () => resolve(undefined);
-	});
-	if (current === generation) return;
-	const transaction = db.transaction([STORE, META], "readwrite");
-	transaction.objectStore(STORE).clear();
-	transaction.objectStore(META).put(generation, "generation");
+/** Keep the generation check and all model requests atomic across renderers and tabs. */
+async function withGeneration(
+	generation: string,
+	mode: "readonly" | "readwrite",
+	queueRequests: (store: IDBObjectStore) => void
+): Promise<void> {
+	const db = await openDb();
+	if (!db) return;
+	const transaction = db.transaction([STORE, META], mode);
+	const meta = transaction.objectStore(META);
+	const store = transaction.objectStore(STORE);
+	const read = meta.get("generation");
+	read.onsuccess = () => {
+		try {
+			if (read.result !== generation) {
+				if (mode === "readonly") return;
+				store.clear();
+				meta.put(generation, "generation");
+			}
+			queueRequests(store);
+		} catch {
+			// A synchronous failure (e.g. DataCloneError) must roll back the clear too.
+			transaction.abort();
+		}
+	};
 	await done(transaction);
 }
 
@@ -87,24 +101,16 @@ export async function readCachedStates(
 	keys: readonly string[]
 ): Promise<Map<string, CachedState>> {
 	const found = new Map<string, CachedState>();
-	const db = await openDb();
-	if (!db || !keys.length) return found;
+	if (!keys.length) return found;
 	try {
-		await ensureGeneration(db, generation);
-		const store = db.transaction(STORE, "readonly").objectStore(STORE);
-		await Promise.all(
-			keys.map(
-				(key) =>
-					new Promise<void>((resolve) => {
-						const request = store.get(key);
-						request.onsuccess = () => {
-							if (request.result) found.set(key, request.result);
-							resolve();
-						};
-						request.onerror = () => resolve();
-					})
-			)
-		);
+		await withGeneration(generation, "readonly", (store) => {
+			for (const key of keys) {
+				const request = store.get(key);
+				request.onsuccess = () => {
+					if (request.result) found.set(key, request.result);
+				};
+			}
+		});
 	} catch {
 		found.clear();
 	}
@@ -115,14 +121,11 @@ export async function writeCachedStates(
 	generation: string,
 	entries: ReadonlyArray<[string, CachedState]>
 ): Promise<void> {
-	const db = await openDb();
-	if (!db || !entries.length) return;
+	if (!entries.length) return;
 	try {
-		await ensureGeneration(db, generation);
-		const transaction = db.transaction(STORE, "readwrite");
-		const store = transaction.objectStore(STORE);
-		for (const [key, state] of entries) store.put(state, key);
-		await done(transaction);
+		await withGeneration(generation, "readwrite", (store) => {
+			for (const [key, state] of entries) store.put(state, key);
+		});
 	} catch {
 		/* the cache is an optimization; a failed write only costs a rebuild */
 	}
