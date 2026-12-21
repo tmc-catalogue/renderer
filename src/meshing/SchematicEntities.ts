@@ -16,6 +16,16 @@ interface Assets {
 }
 type Data = Record<string, any>;
 const radians = THREE.MathUtils.degToRad;
+
+/**
+ * Block textures are sampled without an sRGB decode (gamma is applied once, on output),
+ * and the scene's lights are tuned for that. Lit entity textures and colours follow the
+ * same rule, or a cow's browns decode to near black beside the grass it stands on. This
+ * also matches the game, which multiplies texture, dye and light values as stored.
+ */
+const LIT_COLOR_SPACE = THREE.NoColorSpace;
+/** A colour as stored, like a texel, without the sRGB to linear conversion of `new Color(hex)`. */
+const litColor = (hex: number) => new THREE.Color().setHex(hex, THREE.LinearSRGBColorSpace);
 const cartBlocks: Record<string, string> = {
 	chest_minecart: "chest",
 	hopper_minecart: "hopper",
@@ -102,6 +112,7 @@ export class SchematicEntities {
 				if (!(part instanceof THREE.Mesh)) return;
 				const map = part.material.map;
 				if (map) {
+					map.colorSpace = LIT_COLOR_SPACE;
 					map.magFilter = THREE.NearestFilter;
 					map.minFilter = THREE.NearestMipmapLinearFilter;
 					this.textures.add(map);
@@ -122,7 +133,9 @@ export class SchematicEntities {
 		const url = getBlockDisplay("minecraft:" + id).iconUrl;
 		if (!url?.startsWith("data:image/")) return null;
 		const map = await new THREE.TextureLoader().loadAsync(url);
-		map.colorSpace = THREE.SRGBColorSpace;
+		// A glowing frame's item is unlit, so it shows the icon's own colours: decode them
+		// and let the output encode them back. A lit item follows the block textures.
+		map.colorSpace = glow ? THREE.SRGBColorSpace : LIT_COLOR_SPACE;
 		map.magFilter = THREE.NearestFilter;
 		this.textures.add(map);
 		const params = { map, side: THREE.DoubleSide, alphaTest: 0.25 };
@@ -139,8 +152,8 @@ export class SchematicEntities {
 	private framePieces(glow: boolean) {
 		let parts = this.frameParts.get(glow);
 		if (!parts) {
-			const wood = new THREE.MeshLambertMaterial({ color: glow ? 0xffce70 : 0xae7645 });
-			const back = new THREE.MeshLambertMaterial({ color: glow ? 0xd8954c : 0x77432a });
+			const wood = new THREE.MeshLambertMaterial({ color: litColor(glow ? 0xffce70 : 0xae7645) });
+			const back = new THREE.MeshLambertMaterial({ color: litColor(glow ? 0xd8954c : 0x77432a) });
 			const panel = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.75, 1 / 32), back);
 			panel.position.z = -1 / 64;
 			const horizontal = new THREE.BoxGeometry(0.875, 1 / 16, 1 / 16);
@@ -232,7 +245,7 @@ export class SchematicEntities {
 		if (!map) {
 			map = (await this.assets.texture("entity/" + path)).clone();
 			map.flipY = false;
-			map.colorSpace = THREE.SRGBColorSpace;
+			map.colorSpace = LIT_COLOR_SPACE;
 			map.needsUpdate = true;
 			this.packMaps.set(path, map);
 			this.textures.add(map);
@@ -318,9 +331,9 @@ export class SchematicEntities {
 
 	private nautilus(zombie: boolean) {
 		const model = new THREE.Group();
-		const shell = new THREE.MeshLambertMaterial({ color: zombie ? 0x659e86 : 0xe4c09a });
-		const flesh = new THREE.MeshLambertMaterial({ color: zombie ? 0x416452 : 0xdd825e });
-		const eye = new THREE.MeshLambertMaterial({ color: 0x151412 });
+		const shell = new THREE.MeshLambertMaterial({ color: litColor(zombie ? 0x659e86 : 0xe4c09a) });
+		const flesh = new THREE.MeshLambertMaterial({ color: litColor(zombie ? 0x416452 : 0xdd825e) });
+		const eye = new THREE.MeshLambertMaterial({ color: litColor(0x151412) });
 		const box = (
 			material: THREE.Material,
 			w: number,
@@ -411,7 +424,7 @@ export class SchematicEntities {
 			for (const sign of [-1, 1]) {
 				const half = new THREE.Mesh(
 					new THREE.BoxGeometry(0.2, 0.1, 0.2),
-					new THREE.MeshLambertMaterial({ color: sign === 1 ? 0xef3333 : 0xffffff })
+					new THREE.MeshLambertMaterial({ color: litColor(sign === 1 ? 0xef3333 : 0xffffff) })
 				);
 				half.position.y = sign * 0.05;
 				group.add(half);
@@ -533,7 +546,9 @@ export class SchematicEntities {
 					const dye = dyes[data.Color & 15];
 					part.traverse((mesh) => {
 						if (mesh instanceof THREE.Mesh)
-							mesh.material = this.variant(mesh.material, "dye:" + dye, (m) => m.color.setHex(dye));
+							mesh.material = this.variant(mesh.material, "dye:" + dye, (m) =>
+								m.color.setHex(dye, THREE.LinearSRGBColorSpace)
+							);
 					});
 				}
 				body.add(part);
