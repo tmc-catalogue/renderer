@@ -4,6 +4,7 @@ import {
 	disposeRecordMeshes,
 	makeRecordMeshes,
 	materializeRecordMeshes,
+	quadify,
 	splitRecordMaterialRuns,
 	type RecordTables,
 } from "./RecordRenderer";
@@ -38,6 +39,100 @@ function submittedItems(mesh: THREE.Mesh, verticesPerItem: number) {
 	}
 	return submitted;
 }
+
+describe("interleaved triangle pairing", () => {
+	it("checks each candidate once and shares identical corners across dense and sparse rows", () => {
+		const starts = [0, 2, 0xfffffffe, 0x10000, 0xffff0000];
+		const run = starts.flatMap((row, cell) => [cell, row, cell, row + 1]);
+		const records = new Uint32Array([...run, ...run]);
+		const calls: number[] = [];
+		const result = quadify(records, records.length / 2, (row, next) => {
+			calls.push(row);
+			expect(next).toBe(row + 1);
+			if (row === 2) return { quad: false, corners: [1, 2, 3, 4] };
+			if (row === 0xffff0000) return { quad: true, corners: null };
+			return { quad: true, corners: row === 0x10000 ? [4, 5, 6, 7] : [0, 1, 2, 3] };
+		});
+		expect(calls).toEqual(starts);
+		expect(result.cornerTable).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+		expect(result.quadRec).toEqual(new Uint32Array([0, 0, 2, 0, 3, 1, 0, 0, 2, 0, 3, 1]));
+		const rejected = [1, 2, 1, 3, 4, 0xffff0000, 4, 0xffff0001];
+		expect(result.triRec).toEqual(new Uint32Array([...rejected, ...rejected]));
+	});
+
+	it.each([
+		[41, 42, 43, 44],
+		[0, 0xffffffff, 0xfffffffe, 44],
+	])("preserves completion order and unmatched order with cells %i, %i, %i, %i", (a, b, c, d) => {
+		// prettier-ignore
+		const records = new Uint32Array([
+			a, 0, b, 4, c, 1, b, 5, c, 2, a, 1, d, 0, c, 3,
+			b, 6, a, 2, b, 7, c, 5, a, 3, d, 4, d, 5, d, 6,
+			b, 0xfffffffe, b, 0xffffffff, a, 0, a, 1,
+		]);
+		const before = records.slice();
+		const calls: number[] = [];
+		const result = quadify(records, records.length / 2, (row, next) => {
+			calls.push(row);
+			expect(next).toBe(row + 1);
+			if (row === 6) return { quad: true, corners: null };
+			if (row === 4) return { quad: true, corners: [8, 9, 10, 11] };
+			if (row === 0xfffffffe) return { quad: true, corners: [1, 0, 2, 3] };
+			return { quad: row === 0 || row === 2, corners: [0, 1, 2, 3] };
+		});
+		expect(records).toEqual(before);
+		expect(calls).toEqual([4, 1, 0, 2, 6, 0xfffffffe]);
+		expect(result.cornerTable).toEqual([8, 9, 10, 11, 0, 1, 2, 3, 1, 0, 2, 3]);
+		expect(result.quads).toBe(7);
+		expect(result.quadRec).toEqual(new Uint32Array([b, 0, a, 1, c, 1, a, 1, d, 0, b, 2, a, 1]));
+		expect(result.triTris).toBe(6);
+		expect(result.triRec).toEqual(new Uint32Array([c, 1, d, 0, b, 6, b, 7, c, 5, d, 6]));
+		expect(result.triRec.buffer.byteLength).toBe(result.triRec.byteLength);
+		expect(result.quadRec.buffer.byteLength).toBe(result.quadRec.byteLength);
+	});
+
+	it("agrees with a backward scan for arbitrary cell order, gaps, and repeated rows", () => {
+		let seed = 12345;
+		const random = (limit: number) => {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			return Math.floor((seed / 2 ** 32) * limit);
+		};
+		for (const count of [0, 1, 31, 256, 4097]) {
+			const records = Uint32Array.from({ length: count * 2 }, (_, i) => random(i % 2 ? 8 : 16));
+			const used = new Set<number>();
+			const table: number[] = [],
+				quads: number[] = [],
+				triangles: number[] = [];
+			for (let i = 0; i < records.length; i += 2) {
+				for (let j = i - 2; j >= 0; j -= 2) {
+					if (records[j] !== records[i]) continue;
+					const start = records[j + 1];
+					if (used.has(j) || records[i + 1] !== start + 1 || start === 3) break;
+					if (!table.includes(start)) table.push(start);
+					quads.push(records[i], table.indexOf(start));
+					used.add(j);
+					used.add(i);
+					break;
+				}
+			}
+			for (let i = 0; i < records.length; i += 2) {
+				if (!used.has(i)) triangles.push(records[i], records[i + 1]);
+			}
+			expect(
+				quadify(records, count, (row) => ({
+					quad: row !== 3,
+					corners: [row, row + 1, row + 2, row + 3],
+				}))
+			).toEqual({
+				quadRec: new Uint32Array(quads),
+				quads: quads.length / 2,
+				triRec: new Uint32Array(triangles),
+				triTris: triangles.length / 2,
+				cornerTable: table.flatMap((row) => [row, row + 1, row + 2, row + 3]),
+			});
+		}
+	});
+});
 
 describe("record renderer material and geometry parity", () => {
 	it("expands low-binding GPU records into conventional geometry with identical coordinates and material", () => {
@@ -104,6 +199,50 @@ describe("record renderer material and geometry parity", () => {
 		expect(mesh.userData.pagesDrawn).toBe(n);
 		expect(submittedItems(mesh, 3)).toBe(n);
 		disposeRecordMeshes([mesh]);
+	});
+
+	it("shares the padded index pattern within a stream while keeping geometry disposal independent", () => {
+		const records = new Uint32Array([17, 0, 2, 0, 17, 1, 2, 1, 1, 0]);
+		const stream = {
+			perCategory: [
+				{ category: "transparent", records: records.subarray(0, 6), tris: 3 },
+				{ category: "solid", records, tris: 5 },
+			],
+			tables,
+			sx: 32,
+			sy: 1,
+			sz: 1,
+		};
+		const build = () =>
+			makeRecordMeshes(stream, null, () => ({ quad: true, corners: [0, 1, 2, 3] }));
+		const meshes = build();
+		const [tri, small, , large] = meshes;
+		const smallIndex = small.geometry.index;
+		const largeIndex = large.geometry.index;
+		if (!smallIndex || !largeIndex) throw new Error("Missing quad indices");
+		expect(smallIndex).not.toBe(largeIndex);
+		expect(smallIndex.array.buffer).toBe(largeIndex.array.buffer);
+		expect(smallIndex.count).toBe(64 * 6);
+		expect(largeIndex.count).toBe(128 * 6);
+		const other = build();
+		expect(other[1].geometry.index?.array.buffer).not.toBe(smallIndex.array.buffer);
+		disposeRecordMeshes(other);
+		const texture = (mesh: THREE.Mesh) =>
+			(mesh.material as THREE.ShaderMaterial).uniforms.uRecords.value.image.data as Uint32Array;
+		expect(texture(tri).subarray(0, 4)).toEqual(new Uint32Array([2, 0, 0, 0]));
+		expect(texture(large).length).toBe(8192 * 2);
+		expect(texture(large).subarray(0, 4)).toEqual(new Uint32Array([2, 0, 17, 0]));
+		expect(
+			texture(large)
+				.subarray(4)
+				.every((v) => v === 0)
+		).toBe(true);
+		expect(texture(large).buffer).not.toBe(records.buffer);
+		disposeRecordMeshes([large]);
+		beforeRender(small, cameraAt(16));
+		expect(submittedItems(small, 6)).toBe(1);
+		expect(Array.from(smallIndex.array.slice(-6))).toEqual([252, 253, 254, 252, 254, 255]);
+		disposeRecordMeshes(meshes);
 	});
 
 	it("uses actual material runs, retaining atlas batching, cutout depth and independent maps", () => {

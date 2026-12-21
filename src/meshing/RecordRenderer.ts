@@ -157,6 +157,17 @@ export function sectionize(
 	sy: number,
 	sz: number
 ): { rec: Uint32Array; sections: SectionRange[] } {
+	return sectionizeRecords(records, items, sx, sy, sz, items);
+}
+
+function sectionizeRecords(
+	records: Uint32Array,
+	items: number,
+	sx: number,
+	sy: number,
+	sz: number,
+	capacity: number
+): { rec: Uint32Array; sections: SectionRange[] } {
 	if (items === 0) return { rec: records, sections: [] };
 	if (items > SECTIONIZE_MAX) {
 		return {
@@ -179,7 +190,7 @@ export function sectionize(
 	};
 	for (let i = 0; i < items; i++) counts[secOfItem(i) + 1]++;
 	for (let s = 0; s < nSec; s++) counts[s + 1] += counts[s];
-	const out = new Uint32Array(items * 2);
+	const out = new Uint32Array(capacity * 2);
 	const cursor = counts.slice(0, nSec);
 	for (let i = 0; i < items; i++) {
 		const o = cursor[secOfItem(i)]++;
@@ -210,12 +221,17 @@ export function sectionize(
 /** Slice a sectionized stream into CHUNK_TRIS-sized record textures, clipping section
  * ranges to each chunk (a boundary splits at most one section; both halves keep the box). */
 function chunkWithSections(
-	rec: Uint32Array,
-	sections: SectionRange[],
+	records: Uint32Array,
+	total: number,
+	{ sx, sy, sz }: RecordStream,
 	chunkSize: number
 ): { rec: Uint32Array; items: number; sections: SectionRange[] }[] {
+	if (total === 0) return [];
+	// Scatter directly into the padded texture in the usual single-chunk case.
+	const capacity = total <= chunkSize ? Math.ceil(total / RW) * RW : total;
+	const { rec, sections } = sectionizeRecords(records, total, sx, sy, sz, capacity);
+	if (total <= chunkSize) return [{ rec, items: total, sections }];
 	const out: { rec: Uint32Array; items: number; sections: SectionRange[] }[] = [];
-	const total = sectionsTotal(sections);
 	for (let base = 0; base < total; base += chunkSize) {
 		const items = Math.min(chunkSize, total - base);
 		const clipped: SectionRange[] = [];
@@ -224,20 +240,20 @@ function chunkWithSections(
 				b = Math.min(s.base + s.count, base + items);
 			if (a < b) clipped.push({ base: a - base, count: b - a, box: s.box });
 		}
-		out.push({ rec: rec.subarray(base * 2, (base + items) * 2), items, sections: clipped });
+		// Above SECTIONIZE_MAX, rec still belongs to the caller.
+		const view = rec.subarray(base * 2, (base + items) * 2);
+		out.push({
+			rec: rec === records && items % RW === 0 ? view.slice() : view,
+			items,
+			sections: clipped,
+		});
 	}
-	if (out.length === 0) out.push({ rec: new Uint32Array(0), items: 0, sections: [] });
 	return out;
 }
 
 /** Each independently culled section starts on a page boundary. */
 export function sectionPageCount(sections: readonly SectionRange[]): number {
 	return sections.reduce((sum, section) => sum + Math.ceil(section.count / PAGE), 0);
-}
-function sectionsTotal(sections: SectionRange[]): number {
-	let n = 0;
-	for (const s of sections) n = Math.max(n, s.base + s.count);
-	return n;
 }
 
 /** Per-frame page-table culling. Attached as mesh.onBeforeRender. */
@@ -580,15 +596,9 @@ function makeFloatTex(w: number, h: number, data: Float32Array) {
 	return tex;
 }
 
-/** Build the pulling meshes from a record stream. One mesh per category; each mesh gets
- *  its OWN material instance (uniforms carry per-mesh textures; three still shares the
- *  compiled program across identical ShaderMaterials). drawRange drives the draws;
- *  bounding volumes are set manually from the grid bounds. */
-// Quad-merge: template quads are emitted as two ADJACENT triangle records (same cell,
-// consecutive rows, pattern [a,b,c]+[a,c,d]). Merging them in JS (not in the shader —
-// the emission stream stays oracle-frozen) lets quads render through a shared static
-// index buffer [0,1,2, 0,2,3]: drawElements runs 4 vertex invocations per quad instead
-// of 6. Rows that don't pair up (stairs, plants, partial faces) stay as tri records.
+/** Merge consecutive rows of the same cell if their template forms a quad.
+ * Atomic emission interleaves cells, so "consecutive" is per cell. Preserve
+ * completion order for quads and original stream order for unpaired triangles. */
 export function quadify(
 	records: Uint32Array,
 	tris: number,
@@ -603,76 +613,95 @@ export function quadify(
 	triRec: Uint32Array;
 	triTris: number;
 } {
-	// Records from different cells INTERLEAVE within a segment (atomic emission order),
-	// so stream adjacency can't be trusted — pair via a pending map keyed by cell. Rows
-	// emit in ascending order per cell, so a quad-start row always precedes its partner.
-	const quadStartMemo = new Map<number, [number, number, number, number] | null>();
-	const cornersFor = (row: number) => {
-		if (!quadStartMemo.has(row)) {
-			const q = isQuadPair(row, row + 1);
-			quadStartMemo.set(row, q.quad ? q.corners : null);
-		}
-		return quadStartMemo.get(row)!;
-	};
+	// A material run usually spans one dense Y slab. Index pending records by
+	// slab-relative cell, falling back to a map for widely separated cell IDs.
+	let minCell = Infinity,
+		maxCell = -1,
+		maxRow = 0;
+	for (let i = 0; i < tris; i++) {
+		const cell = records[i * 2];
+		minCell = Math.min(minCell, cell);
+		maxCell = Math.max(maxCell, cell);
+		maxRow = Math.max(maxRow, records[i * 2 + 1]);
+	}
+	const span = maxCell - minCell + 1;
+	const pending = span > 0 && span <= tris ? new Uint32Array(span) : null;
+	const sparse = new Map<number, number>();
+
+	// Both passes repeatedly look up the same few template rows. A start row
+	// must be below maxRow. Bound the direct table to 256 KiB even for sparse
+	// uint32 row IDs. Zero = unknown, -1 = rejected, otherwise quad row + 1.
+	const rowIds = new Int32Array(Math.min(maxRow, tris, 65_536));
+	const sparseRows = new Map<number, number>();
+	const cachedRow = (start: number) =>
+		start < rowIds.length ? rowIds[start] : (sparseRows.get(start) ?? 0);
+
+	// Intern the tuple only on the first match for each template row. Distinct
+	// rows may reference identical corners and must still share a table entry.
 	const cornerTable: number[] = [];
 	const quadRowByKey = new Map<string, number>();
-	// typed arrays, not number[]: at boss scale (hundreds of millions of records) the
-	// boxed JS arrays cost gigabytes and pushed the renderer process past its memory
-	// ceiling (tab crash). Worst case bounds: quads <= tris/2, unpaired tris <= tris.
-	const quadCells = new Uint32Array(Math.ceil(tris / 2));
-	const quadRows = new Uint32Array(Math.ceil(tris / 2));
-	const triRecArr = new Uint32Array(tris * 2);
-	let nQuads = 0,
-		nTri = 0;
-	const consumed = new Uint8Array(tris);
-	const pending = new Map<number, number>(); // cell -> stream index of the awaiting quad-start record
+	const internRow = (start: number): number => {
+		const { quad, corners } = isQuadPair(start, start + 1);
+		let id: number | undefined = -1;
+		if (quad && corners) {
+			const key = corners.join(",");
+			id = quadRowByKey.get(key);
+			if (id === undefined) {
+				id = cornerTable.length / 4 + 1;
+				cornerTable.push(...corners);
+				quadRowByKey.set(key, id);
+			}
+		}
+		if (start < rowIds.length) rowIds[start] = id;
+		else sparseRows.set(start, id);
+		return id;
+	};
+
+	// One byte per input record lets both output arrays be sized exactly.
+	// 0 = unmatched, 1 = first half, 2 = second half.
+	const paired = new Uint8Array(tris);
+	let quads = 0;
 	for (let i = 0; i < tris; i++) {
 		const cell = records[i * 2],
 			row = records[i * 2 + 1];
-		const prev = pending.get(cell);
-		if (prev !== undefined && records[prev * 2 + 1] === row - 1) {
-			const corners = cornersFor(row - 1);
-			if (corners) {
-				const key = corners.join(",");
-				let qr = quadRowByKey.get(key);
-				if (qr === undefined) {
-					qr = cornerTable.length / 4;
-					cornerTable.push(corners[0], corners[1], corners[2], corners[3]);
-					quadRowByKey.set(key, qr);
-				}
-				quadCells[nQuads] = cell;
-				quadRows[nQuads] = qr;
-				nQuads++;
-				consumed[prev] = 1;
-				consumed[i] = 1;
-				pending.delete(cell);
+		// Store index + 1 so that zero denotes an empty slot.
+		const prev = pending ? pending[cell - minCell] - 1 : (sparse.get(cell) ?? -1);
+		if (prev >= 0 && records[prev * 2 + 1] === row - 1) {
+			if ((cachedRow(row - 1) || internRow(row - 1)) > 0) {
+				paired[prev] = 1;
+				paired[i] = 2;
+				quads++;
+				if (pending) pending[cell - minCell] = 0;
+				else sparse.delete(cell);
 				continue;
 			}
 		}
-		pending.set(cell, i);
+		if (pending) pending[cell - minCell] = i + 1;
+		else sparse.set(cell, i);
 	}
-	const quadRec = new Uint32Array(nQuads * 2);
-	for (let q = 0; q < nQuads; q++) {
-		quadRec[q * 2] = quadCells[q];
-		quadRec[q * 2 + 1] = quadRows[q];
-	}
+	const triTris = tris - quads * 2;
+	const quadRec = new Uint32Array(quads * 2);
+	const triRec = new Uint32Array(triTris * 2);
+	let q = 0,
+		t = 0;
 	for (let i = 0; i < tris; i++) {
-		if (!consumed[i]) {
-			triRecArr[nTri++] = records[i * 2];
-			triRecArr[nTri++] = records[i * 2 + 1];
+		if (paired[i] === 2) {
+			quadRec[q++] = records[i * 2];
+			quadRec[q++] = cachedRow(records[i * 2 + 1] - 1) - 1;
+		} else if (paired[i] === 0) {
+			triRec[t++] = records[i * 2];
+			triRec[t++] = records[i * 2 + 1];
 		}
 	}
-	return {
-		quadRec,
-		quads: nQuads,
-		cornerTable,
-		triRec: triRecArr.subarray(0, nTri),
-		triTris: nTri / 2,
-	};
+	return { quadRec, quads, cornerTable, triRec, triTris };
 }
 
 // static shared quad index pattern: 6 indices per quad, 4 corner invocations
 export function makeQuadIndexBuffer(maxQuads: number): THREE.BufferAttribute {
+	return new THREE.BufferAttribute(makeQuadIndices(maxQuads), 1);
+}
+
+function makeQuadIndices(maxQuads: number): Uint32Array {
 	const idx = new Uint32Array(maxQuads * 6);
 	for (let q = 0, v = 0, j = 0; q < maxQuads; q++, v += 4) {
 		idx[j++] = v;
@@ -682,9 +711,11 @@ export function makeQuadIndexBuffer(maxQuads: number): THREE.BufferAttribute {
 		idx[j++] = v + 2;
 		idx[j++] = v + 3;
 	}
-	return new THREE.BufferAttribute(idx, 1);
+	return idx;
 }
 
+/** Each pulling mesh gets its own material and textures for records and pages.
+ * The stream owns the template textures and the static CPU quad indices. */
 export function makeRecordMeshes(
 	stream: RecordStream,
 	atlas: THREE.Texture | null,
@@ -719,6 +750,8 @@ export function makeRecordMeshes(
 	};
 
 	const meshes: THREE.Mesh[] = [];
+	const quadGeometries: THREE.BufferGeometry[] = [];
+	let maxQuadSlots = 0;
 	for (const cat of stream.perCategory) {
 		if (cat.tris === 0) continue;
 		const transparent = cat.material
@@ -726,31 +759,13 @@ export function makeRecordMeshes(
 			: cat.category === "transparent" || cat.category === "water";
 		const y0 = cat.y0 ?? 0,
 			sh = cat.h ?? stream.sy;
-		// quad-merge pass (JS-side; emission stream untouched): pairs of adjacent
-		// same-cell records whose template rows form [a,b,c]+[a,c,d] become ONE quad
-		// record drawn via the shared static index pattern (4 invocations, not 6)
-		let quadData: { quadRec: Uint32Array; quads: number; cornerTable: number[] } | null = null;
-		let triRec = cat.records,
-			triTris = cat.tris;
-		if (isQuadPair) {
-			const q = quadify(cat.records, cat.tris, isQuadPair);
-			quadData = { quadRec: q.quadRec, quads: q.quads, cornerTable: q.cornerTable };
-			triRec = q.triRec;
-			triTris = q.triTris;
-		}
-		// section-order both streams (pure permutation) for page culling
-		const triSec = sectionize(triRec, triTris, stream.sx, stream.sy, stream.sz);
-		const quadSec = quadData
-			? sectionize(quadData.quadRec, quadData.quads, stream.sx, stream.sy, stream.sz)
-			: null;
-		for (const chunk of chunkWithSections(triSec.rec, triSec.sections, CHUNK_TRIS)) {
+		const quadData = isQuadPair ? quadify(cat.records, cat.tris, isQuadPair) : null;
+		const triRec = quadData?.triRec ?? cat.records;
+		const triTris = quadData?.triTris ?? cat.tris;
+		for (const chunk of chunkWithSections(triRec, triTris, stream, CHUNK_TRIS)) {
 			const { rec, items: n, sections } = chunk;
-			if (n === 0) continue;
-			// chunk-local records texture (tail padded to full rows)
 			const rows = Math.ceil(n / RW);
-			const buf = new Uint32Array(rows * RW * 2);
-			buf.set(rec);
-			const recTex = makeUintTex(RW, rows, buf, THREE.RGIntegerFormat, "RG32UI");
+			const recTex = makeUintTex(RW, rows, rec, THREE.RGIntegerFormat, "RG32UI");
 			// page table (all-visible initially; onBeforeRender rewrites it per frame)
 			const maxPages = sectionPageCount(sections);
 			const pageData = new Uint32Array(PW * Math.ceil(maxPages / PW) * 2);
@@ -816,13 +831,15 @@ export function makeRecordMeshes(
 				"RGBA32UI"
 			);
 			sharedTextures.push(rowTexQ);
-			for (const qchunk of chunkWithSections(quadSec!.rec, quadSec!.sections, QUAD_CHUNK)) {
+			for (const qchunk of chunkWithSections(
+				quadData.quadRec,
+				quadData.quads,
+				stream,
+				QUAD_CHUNK
+			)) {
 				const { rec: qrec, items: nQ, sections: qsections } = qchunk;
-				if (nQ === 0) continue;
 				const rowsQ = Math.ceil(nQ / RW);
-				const bufQ = new Uint32Array(rowsQ * RW * 2);
-				bufQ.set(qrec);
-				const recTexQ = makeUintTex(RW, rowsQ, bufQ, THREE.RGIntegerFormat, "RG32UI");
+				const recTexQ = makeUintTex(RW, rowsQ, qrec, THREE.RGIntegerFormat, "RG32UI");
 				const material = makePullMaterial(cat.material ?? transparent, true, atlas);
 				material.uniforms.uRecords.value = recTexQ;
 				material.uniforms.uRows.value = rowTexQ;
@@ -852,7 +869,8 @@ export function makeRecordMeshes(
 				);
 				material.uniforms.uPages.value = pageTexQ;
 				const geometry = new THREE.BufferGeometry();
-				geometry.setIndex(makeQuadIndexBuffer(maxPagesQ * PAGE));
+				quadGeometries.push(geometry);
+				maxQuadSlots = Math.max(maxQuadSlots, maxPagesQ * PAGE);
 				geometry.setDrawRange(0, maxPagesQ * PAGE * 6);
 				geometry.boundingBox = new THREE.Box3(
 					new THREE.Vector3(-0.51, y0 - 0.51, -0.51),
@@ -869,6 +887,17 @@ export function makeRecordMeshes(
 				trackResources(mesh, [recTexQ, pageTexQ]);
 				meshes.push(mesh);
 			}
+		}
+	}
+	// All quad draws use prefixes of one immutable pattern. Share CPU storage
+	// only: Three releases a geometry's WebGL BufferAttribute on disposal, so
+	// siblings must own distinct attributes even when their lengths match.
+	if (maxQuadSlots > 0) {
+		const indices = makeQuadIndices(maxQuadSlots);
+		for (const geometry of quadGeometries) {
+			const count = geometry.drawRange.count;
+			const view = count === indices.length ? indices : indices.subarray(0, count);
+			geometry.setIndex(new THREE.BufferAttribute(view, 1));
 		}
 	}
 	if (liveMeshes === 0) sharedTextures.forEach((texture) => texture.dispose());
