@@ -144,7 +144,7 @@ describe("record renderer material and geometry parity", () => {
 		expect(opaque.transparent).toBe(false);
 		expect(opaque.uniforms.uTint.value).toEqual(solid.color);
 		expect(opaque.uniforms.uAtlas.value).toBe(atlas);
-		expect(opaque.uniforms.uAtlasMipCap.value).toBe(4);
+		expect(opaque.uniforms.uAtlasMipCap.value).toBe(3);
 		expect(tested.transparent).toBe(false);
 		expect(tested.depthWrite).toBe(true);
 		expect(tested.side).toBe(THREE.DoubleSide);

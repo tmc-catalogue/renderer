@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeBufferGeometries } from "./mergeBufferGeometries";
 import { AssetLoader } from "./AssetLoader";
+import { carryAtlasSampling } from "./AtlasSampling";
 import { Block, BlockModel, BlockModelElement, OptimizedFace } from "./types";
 
 interface GeometryGroup {
@@ -1216,6 +1217,7 @@ export class BlockMeshBuilder {
 
 		// Clone the material to avoid modifying the cached version
 		const clonedMaterial = material.clone();
+		carryAtlasSampling(material, clonedMaterial);
 		clonedMaterial.side = recipe.side;
 
 		// Copy transparency and rendering properties from base material

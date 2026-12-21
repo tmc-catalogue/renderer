@@ -53,10 +53,36 @@ export interface AtlasCache {
 export class AtlasBuilder {
 	private atlasSize: number;
 	private padding: number;
+	private align: number;
+	private maxAtlasSize: number;
 
-	constructor(atlasSize: number = 2048, padding: number = 1) {
+	/**
+	 * @param padding space left between tiles. With padding > 1 the space is filled
+	 *   with each tile's own edge texels (half the gap per tile), so filtering at a
+	 *   tile's edge never reads its neighbour.
+	 * @param align tiles start on multiples of this (and take slots rounded up to it),
+	 *   so a tile stays whole and aligned in the first log2(align) mip levels.
+	 * @param maxAtlasSize the atlas doubles up to this size when the textures don't fit.
+	 */
+	constructor(
+		atlasSize: number = 2048,
+		padding: number = 1,
+		align: number = 1,
+		maxAtlasSize: number = atlasSize
+	) {
 		this.atlasSize = atlasSize;
 		this.padding = padding;
+		this.align = Math.max(1, align);
+		this.maxAtlasSize = Math.max(atlasSize, maxAtlasSize);
+	}
+
+	/** Gutter on the top and left of the atlas, so edge tiles get one on every side. */
+	private get origin(): number {
+		return this.padding > 1 ? this.roundUp(Math.ceil(this.padding / 2)) : 0;
+	}
+
+	private roundUp(n: number): number {
+		return Math.ceil(n / this.align) * this.align;
 	}
 
 	/**
@@ -364,19 +390,30 @@ export class AtlasBuilder {
 		// Sort textures for packing
 		const sortedTextures = this.sortTexturesForPacking(textureInfos);
 
-		// Try different packing strategies and pick the best one
-		const packingResults = await Promise.all([
-			this.packWithStrategy(sortedTextures, "largest-first"),
-			this.packWithStrategy(sortedTextures, "area-first"),
-			this.packWithStrategy(sortedTextures, "height-first"),
-			this.packWithStrategy(sortedTextures, "width-first"),
-			this.packWithStrategy(sortedTextures, "perimeter-first"),
-		]);
+		let bestResult: { strategy: string; packedTextures: PackedTexture[]; efficiency: number };
+		for (;;) {
+			// Try different packing strategies and pick the best one
+			const packingResults = await Promise.all([
+				this.packWithStrategy(sortedTextures, "largest-first"),
+				this.packWithStrategy(sortedTextures, "area-first"),
+				this.packWithStrategy(sortedTextures, "height-first"),
+				this.packWithStrategy(sortedTextures, "width-first"),
+				this.packWithStrategy(sortedTextures, "perimeter-first"),
+			]);
 
-		// Select the best packing result
-		const bestResult = packingResults.reduce((best, current) =>
-			current.efficiency > best.efficiency ? current : best
-		);
+			// Select the best packing result: every texture placed first, then efficiency
+			bestResult = packingResults.reduce((best, current) =>
+				current.packedTextures.length > best.packedTextures.length ||
+				(current.packedTextures.length === best.packedTextures.length &&
+					current.efficiency > best.efficiency)
+					? current
+					: best
+			);
+			if (bestResult.packedTextures.length === textures.length) break;
+			if (this.atlasSize * 2 > this.maxAtlasSize) break;
+			this.atlasSize *= 2;
+			console.log(`📐 Textures don't fit, growing atlas to ${this.atlasSize}`);
+		}
 
 		console.log(
 			`📊 Best packing strategy: ${bestResult.strategy} with ${bestResult.efficiency.toFixed(1)}% efficiency`
@@ -538,25 +575,25 @@ export class AtlasBuilder {
 	}
 
 	private packTextures(textures: TextureInfo[]): PackedTexture[] {
+		const origin = this.origin;
 		const root: AtlasNode = {
-			x: 0,
-			y: 0,
-			width: this.atlasSize,
-			height: this.atlasSize,
+			x: origin,
+			y: origin,
+			width: this.atlasSize - origin,
+			height: this.atlasSize - origin,
 			used: false,
 		};
 
 		const packedTextures: PackedTexture[] = [];
 
 		for (const texture of textures) {
-			const node = this.findNode(root, texture.width + this.padding, texture.height + this.padding);
+			// slots stay multiples of align, so every position does too
+			const slotW = this.roundUp(texture.width + this.padding);
+			const slotH = this.roundUp(texture.height + this.padding);
+			const node = this.findNode(root, slotW, slotH);
 
 			if (node) {
-				const fit = this.splitNode(
-					node,
-					texture.width + this.padding,
-					texture.height + this.padding
-				);
+				const fit = this.splitNode(node, slotW, slotH);
 				packedTextures.push({
 					...texture,
 					x: fit.x,
@@ -635,6 +672,17 @@ export class AtlasBuilder {
 			uvMap.set(texture.path, { u, v, width, height });
 		}
 
+		if (this.padding > 1 && packedTextures.length > 0) {
+			const image = ctx.getImageData(0, 0, this.atlasSize, this.atlasSize);
+			extrudeTileGutters(
+				image.data,
+				this.atlasSize,
+				packedTextures.map((t) => ({ x: t.x, y: t.y, width: t.width, height: t.height })),
+				Math.floor(this.padding / 2)
+			);
+			ctx.putImageData(image, 0, 0);
+		}
+
 		return { canvas, uvMap };
 	}
 
@@ -661,5 +709,51 @@ export class AtlasBuilder {
 		});
 
 		return canvas;
+	}
+}
+
+/**
+ * Fill up to `extent` texels around each tile with copies of the tile's own edge
+ * (corners from its corner texel), without touching any tile body. Bilinear and
+ * anisotropic taps that reach past a tile's edge then read the tile's own colour
+ * instead of a neighbour's or transparent black.
+ *
+ * Gutters never overlap when the gap between tiles is at least 2 * extent; where it
+ * is narrower (an odd gap at a deep mip level) the tile filled first keeps a texel.
+ */
+export function extrudeTileGutters(
+	data: Uint8ClampedArray,
+	size: number,
+	rects: { x: number; y: number; width: number; height: number }[],
+	extent: number
+): void {
+	if (extent < 1) return;
+	const filled = new Uint8Array(size * size);
+	for (const r of rects) {
+		for (let y = Math.max(0, r.y); y < Math.min(size, r.y + r.height); y++) {
+			filled.fill(1, y * size + Math.max(0, r.x), y * size + Math.min(size, r.x + r.width));
+		}
+	}
+	for (const r of rects) {
+		if (r.width < 1 || r.height < 1) continue;
+		const y0 = Math.max(0, r.y - extent);
+		const y1 = Math.min(size, r.y + r.height + extent);
+		const x0 = Math.max(0, r.x - extent);
+		const x1 = Math.min(size, r.x + r.width + extent);
+		for (let y = y0; y < y1; y++) {
+			const sy = Math.min(r.y + r.height - 1, Math.max(r.y, y));
+			for (let x = x0; x < x1; x++) {
+				const i = y * size + x;
+				if (filled[i]) continue;
+				const sx = Math.min(r.x + r.width - 1, Math.max(r.x, x));
+				const o = i * 4;
+				const so = (sy * size + sx) * 4;
+				data[o] = data[so];
+				data[o + 1] = data[so + 1];
+				data[o + 2] = data[so + 2];
+				data[o + 3] = data[so + 3];
+				filled[i] = 1;
+			}
+		}
 	}
 }

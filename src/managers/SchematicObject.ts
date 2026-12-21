@@ -1,6 +1,7 @@
 // managers/SchematicObject.ts
 import * as THREE from "three";
 import { SchematicEntities } from "../meshing/SchematicEntities";
+import { carryAtlasSampling } from "../cubane/AtlasSampling";
 import { instanceEntityMeshes, type EntityInstancingStats } from "../meshing/EntityInstancing";
 import {
 	SchematicWrapper,
@@ -859,6 +860,7 @@ export class SchematicObject extends EventEmitter {
 			let material = this.materialCopies.get(source);
 			if (!material) {
 				material = source.clone();
+				carryAtlasSampling(source, material);
 				material.userData.registryShared = false;
 				material.userData.schematicOwned = true;
 				this.materialCopies.set(source, material);
@@ -2142,6 +2144,7 @@ export class SchematicObject extends EventEmitter {
 				let material = ownedSpecialMaterials.get(source);
 				if (!material) {
 					material = source.clone();
+					carryAtlasSampling(source, material);
 					material.userData.schematicOwned = true;
 					ownedSpecialMaterials.set(source, material);
 				}
