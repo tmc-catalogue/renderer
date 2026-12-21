@@ -43,6 +43,7 @@ function scene() {
 	const rendererStub = {
 		eventEmitter: new EventEmitter(),
 		worldMeshBuilder: {
+			getBlockModel: vi.fn(async () => null),
 			precomputePaletteGeometries: vi.fn(),
 			processChunksBatched: vi.fn(async () => []),
 			buildSignMeshes: vi.fn(async () => []),

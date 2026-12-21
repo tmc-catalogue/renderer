@@ -76,6 +76,7 @@ function buildableSchematic() {
 	});
 	object.schematicRenderer.options.meshBuildingMode = "batched";
 	object.worldMeshBuilder.buildSignMeshes = vi.fn(async () => []);
+	object.worldMeshBuilder.getBlockModel = vi.fn(async () => null);
 	const states = ["minecraft:end_portal", "minecraft:glass"];
 	object.schematicWrapper.get_all_palettes = () => ({ default: states.map((name) => ({ name })) });
 	object.schematicWrapper.create_lazy_chunk_iterator = () => {

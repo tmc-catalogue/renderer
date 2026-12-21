@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { EntityHitboxes } from "./EntityHitboxes";
 import { EntityPicking } from "./EntityPicking";
+import { carryAtlasSampling } from "../cubane/AtlasSampling";
 import { hasEntityModel, loadEntityModel, loadEntityModelData } from "../cubane/EntityRenderer";
 import { getBlockDisplay } from "../viewer/MaterialItems";
 import {
@@ -168,7 +169,7 @@ export class SchematicEntities {
 		return mesh;
 	}
 
-	// Frame boards are identical for every frame of a kind, so build them once.
+	// Fallback for a missing pack or a pack with no frame models.
 	private frameParts = new Map<boolean, THREE.Mesh[]>();
 	private framePieces(glow: boolean) {
 		let parts = this.frameParts.get(glow);
@@ -193,12 +194,26 @@ export class SchematicEntities {
 
 	private async frame(group: THREE.Group, data: Data, glow: boolean) {
 		orientFrame(group, data);
-		if (!data.Invisible) group.add(...this.framePieces(glow));
-		const icon = await this.item(data.Item ?? data.item, glow);
+		const stack = data.Item ?? data.item;
+		const map = vanillaId(stack?.id ?? stack) === "filled_map";
+		if (!data.Invisible) {
+			const frame = await this.block({
+				Name: glow ? "glow_item_frame" : "item_frame",
+				Properties: { map },
+			});
+			if (frame && (frame.children.length || frame instanceof THREE.Mesh)) {
+				// Frame models face north and occupy z=15..16. The entity faces
+				// local +Z and is anchored at the middle of that one-pixel depth.
+				frame.rotation.y = Math.PI;
+				frame.position.z = 15 / 32;
+				group.add(frame);
+			} else group.add(...this.framePieces(glow));
+		}
+		const icon = await this.item(stack, glow);
 		if (icon) {
-			icon.scale.setScalar(0.625);
+			icon.scale.setScalar(map ? 1 : 0.625);
 			icon.position.z = 0.04;
-			icon.rotation.z = (-(data.ItemRotation ?? 0) * Math.PI) / 4;
+			icon.rotation.z = (-(data.ItemRotation ?? 0) * Math.PI) / (map ? 2 : 4);
 			group.add(icon);
 		}
 	}
@@ -215,12 +230,17 @@ export class SchematicEntities {
 		const source = await this.assets.block(key);
 		if (!source) return null;
 		const model = source.clone();
+		const cloneMaterial = (material: THREE.Material) => {
+			const copy = material.clone();
+			carryAtlasSampling(material, copy);
+			return copy;
+		};
 		model.traverse((child) => {
 			if (!(child instanceof THREE.Mesh)) return;
 			child.geometry = child.geometry.clone();
 			child.material = Array.isArray(child.material)
-				? child.material.map((m) => m.clone())
-				: child.material.clone();
+				? child.material.map(cloneMaterial)
+				: cloneMaterial(child.material);
 		});
 		this.models.set(key, model);
 		return model.clone();

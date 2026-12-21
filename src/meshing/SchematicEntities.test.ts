@@ -3,6 +3,7 @@ import init, { SchematicWrapper } from "nucleation";
 import { assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyDisplayTransform, decodeEntityNbt, modelName } from "./EntityData";
 import { SchematicEntities } from "./SchematicEntities";
+import { instanceEntityMeshes } from "./EntityInstancing";
 import { hasEntityModel } from "../cubane/EntityRenderer";
 import metadata from "../viewer/minecraftMetadata.json";
 
@@ -23,6 +24,54 @@ function setup() {
 }
 
 describe("schematic entities", () => {
+	it.each([false, true])(
+		"picks through transparent sprite pixels, instanced=%s",
+		async (instanced) => {
+			const pixels = new Uint8ClampedArray(2 * 2 * 4);
+			pixels[3] = 255; // Only the upper left texel is visible.
+			const texture = new THREE.Texture(new Image(2, 2));
+			const getImageData = vi.fn(() => ({ data: pixels, width: 2, height: 2 }));
+			const prototype: { getContext(id: "2d"): CanvasRenderingContext2D | null } =
+				HTMLCanvasElement.prototype;
+			const canvas = vi.spyOn(prototype, "getContext").mockReturnValue({
+				drawImage: vi.fn(),
+				getImageData,
+			} as unknown as CanvasRenderingContext2D);
+			const load = vi.spyOn(THREE.TextureLoader.prototype, "loadAsync").mockResolvedValue(texture);
+			try {
+				const { builder, assets } = setup();
+				assets.block.mockResolvedValue(
+					new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.75, 1 / 16).translate(0, 0, 15 / 32))
+				);
+				const roots = await builder.build(
+					[0, 1].map((x) => ({
+						id: "item_frame",
+						position: [x + 0.5, 0.5, 0.5],
+						nbt: { Item: { id: "minecraft:diamond" }, Facing: 3, Invisible: x === 0 },
+					})),
+					bounds,
+					active
+				);
+				const objects = instanced ? instanceEntityMeshes(roots, 2, builder.picking).objects : roots;
+				const pick = (x: number, y: number) =>
+					builder.picking.pick(
+						objects,
+						new THREE.Raycaster(new THREE.Vector3(x, y, 1), new THREE.Vector3(0, 0, -1))
+					);
+				expect(pick(-0.15, 0.15)?.entity.position.x).toBe(0.5);
+				expect(pick(0.15, 0.15)).toBeUndefined();
+				expect(pick(-0.15, -0.15)).toBeUndefined();
+				// The second item has a real board visible through the sprite.
+				expect(pick(1.15, 0.15)?.entity.position.x).toBe(1.5);
+				expect(pick(1.15, 0.15)?.distance).toBeCloseTo(1 - 1 / 32);
+				expect(getImageData).toHaveBeenCalledOnce();
+			} finally {
+				canvas.mockRestore();
+				load.mockRestore();
+			}
+		}
+	);
+
 	it("uses axis-aligned game sizes including invisible mobs, interactions and hanging frames", async () => {
 		const { builder } = setup();
 		const position = [1.5, 1.5, 1.5];
@@ -189,6 +238,36 @@ describe("schematic entities", () => {
 			expect(dispose).toHaveBeenCalledTimes(1);
 		} finally {
 			load.mockRestore();
+		}
+	});
+	it("uses the pack's regular and map frame models and centers the board on its anchor", async () => {
+		const { builder, assets, block } = setup();
+		block.geometry = new THREE.BoxGeometry(0.75, 0.75, 1 / 16).translate(0, 0, 15 / 32);
+		const icon = vi
+			.spyOn(THREE.TextureLoader.prototype, "loadAsync")
+			.mockResolvedValue(new THREE.Texture());
+		try {
+			const position = [0.5, 0.5, 0.5];
+			const [frame, map] = await builder.build(
+				[
+					{ id: "item_frame", position, nbt: { Facing: 3 } },
+					{
+						id: "glow_item_frame",
+						position,
+						nbt: { Facing: 5, Item: { id: "minecraft:filled_map" } },
+					},
+				],
+				bounds,
+				active
+			);
+			expect(assets.block).toHaveBeenCalledWith("minecraft:item_frame[map=false]");
+			expect(assets.block).toHaveBeenCalledWith("minecraft:glow_item_frame[map=true]");
+			for (const root of [frame, map]) {
+				const box = new THREE.Box3().setFromObject(root.children[0]);
+				expect(box.getCenter(new THREE.Vector3()).length()).toBeCloseTo(0);
+			}
+		} finally {
+			icon.mockRestore();
 		}
 	});
 	it("resolves bundled mob models, baby variants and custom geometry", () => {
