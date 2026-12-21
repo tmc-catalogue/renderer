@@ -34,5 +34,13 @@ const runtime = new MeshBuilderWorkerRuntime(
 
 self.onmessage = async (event: MessageEvent) => {
 	await initialized;
+	// Palette updates sent before this request have run on this worker.
+	// Report the same engine selection used by the build callback above.
+	if (event.data.type === "getBatchEngine") {
+		const { meshContextId, chunkId } = event.data;
+		const engine = engines.has(meshContextId) ? "wasm" : "js";
+		self.postMessage({ type: "batchEngine", meshContextId, chunkId, engine });
+		return;
+	}
 	runtime.handle(event.data);
 };

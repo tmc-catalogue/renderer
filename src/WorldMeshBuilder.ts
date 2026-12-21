@@ -22,6 +22,8 @@ import MeshBuilderWasmWorker from "./workers/MeshBuilderWasm.worker?worker&inlin
 import { GPUCapabilityManager } from "./gpu/GPUCapabilityManager";
 import { ComputeMeshBuilder } from "./gpu/ComputeMeshBuilder";
 import { getSharedMemoryPool, SharedMemoryPool } from "./workers/SharedMemoryManager";
+import { resultTransferables } from "./workers/MeshBuilderWorkerRuntime";
+import type { ChunkResult } from "./workers/MeshBuilderCore";
 import { isSurfaceBlock } from "./meshing/ConnectedGlass";
 import {
 	SchematicBlocks,
@@ -65,6 +67,17 @@ function convertInt8NormalsToFloat32(int8Normals: Int8Array): Float32Array {
 		float32Normals[i] = int8Normals[i] / 127.0;
 	}
 	return float32Normals;
+}
+
+type BatchReply = "batchEngine" | "chunkAccumulated" | "batchFinished";
+
+interface BatchChunk {
+	blocks: Int32Array | number[][];
+	chunk_x: number;
+	chunk_y: number;
+	chunk_z: number;
+	// Neighbouring boundary blocks for cross-chunk culling (occlusion only).
+	apronBlocks?: Int32Array;
 }
 
 export class WorldMeshBuilder {
@@ -303,18 +316,31 @@ export class WorldMeshBuilder {
 		};
 	}
 
-	// Batch mode state
-	private batchPendingChunks: Map<string, { resolve: () => void; reject: (err: any) => void }> =
-		new Map();
-	private batchFinishRequests = new Map<
-		string,
-		{ resolve: (data: any) => void; reject: (error: Error) => void }
+	// A leased batch worker has at most one request in flight. Match the
+	// request ID as well, since a timed-out reply may arrive on a later lease.
+	private batchRequests = new Map<
+		Worker,
+		{
+			id: string;
+			reply: BatchReply;
+			resolve: (data: unknown) => void;
+			reject: (error: unknown) => void;
+		}
 	>();
+	private readonly batchYields = new Set<(reason: Error) => void>();
 
 	private handleWorkerMessage(worker: Worker, event: MessageEvent) {
 		const { type, meshContextId, chunkId, error, timings, ...data } = event.data;
 		if (meshContextId !== this.meshContextId) return;
 
+		// Keep the lease through the final merge. Returning it on an intermediate
+		// reply lets another builder rebind onmessage mid-batch.
+		const batch = this.batchRequests.get(worker);
+		if (batch && batch.id === chunkId) {
+			if (type === "error") batch.reject(new Error(error));
+			else if (type === batch.reply) batch.resolve(data);
+			return;
+		}
 		if (type === "chunkBuilt") {
 			if (timings) {
 				WorldMeshBuilder.stats.totalSetup += timings.setup;
@@ -339,37 +365,8 @@ export class WorldMeshBuilder {
 				// Return worker to pool
 				this.returnWorker(worker);
 			}
-		} else if (type === "chunkAccumulated") {
-			// Batch mode: chunk accumulated. The batch holds its worker for the whole
-			// run (released in processChunksBatched's `finally`) — do NOT return it
-			// here, or with a shared pool another build grabs it mid-batch and rebinds
-			// onmessage, misrouting this build's remaining responses (deadlock at 0/N).
-			const request = this.batchPendingChunks.get(chunkId);
-			if (request) {
-				request.resolve();
-				this.batchPendingChunks.delete(chunkId);
-			}
-		} else if (type === "batchFinished") {
-			// Batch mode complete - return accumulated meshes
-			const request = this.batchFinishRequests.get(chunkId);
-			if (request) {
-				this.batchFinishRequests.delete(chunkId);
-				request.resolve(data);
-			}
 		} else if (type === "error") {
-			const finishRequest = this.batchFinishRequests.get(chunkId);
-			if (finishRequest) {
-				this.batchFinishRequests.delete(chunkId);
-				finishRequest.reject(new Error(error));
-				return;
-			}
 			if (chunkId) {
-				const batchRequest = this.batchPendingChunks.get(chunkId);
-				if (batchRequest) {
-					this.batchPendingChunks.delete(chunkId);
-					batchRequest.reject(new Error(error));
-					return;
-				}
 				const request = this.pendingRequests.get(chunkId);
 				if (request?.worker === worker) {
 					request.reject(new Error(error));
@@ -920,208 +917,240 @@ export class WorldMeshBuilder {
 		});
 	}
 
-	/**
-	 * Process all chunks in batch mode - returns merged meshes
-	 * instead of one mesh per chunk. This reduces main thread work significantly.
-	 *
-	 * CRITICAL: We split into sub-batches to avoid creating meshes that are too large.
-	 * Without this, a 256³ schematic creates 3 meshes with millions of vertices = crash.
-	 *
-	 * @param allChunks - Iterator or array of chunk data
-	 * @param onProgress - Optional progress callback
-	 * @returns Promise with merged meshes
-	 */
+	private batchRequest<T>(
+		worker: Worker,
+		reply: BatchReply,
+		timeoutMessage: string,
+		send: (id: string) => void
+	): Promise<T> {
+		if (this.disposed) throw new Error("Mesh builder disposed");
+		const id = this.newWorkerRequestId();
+		return new Promise<T>((resolve, reject) => {
+			const cleanup = () => {
+				clearTimeout(timer);
+				this.batchRequests.delete(worker);
+				if (reply === "chunkAccumulated" && this.useSharedMemory)
+					this.sharedMemoryPool?.releaseBuffers(id);
+			};
+			const fail = (error: unknown) => {
+				cleanup();
+				reject(error);
+			};
+			const timer = setTimeout(() => fail(new Error(timeoutMessage)), 30000);
+			this.batchRequests.set(worker, {
+				id,
+				reply,
+				resolve: (data) => {
+					cleanup();
+					resolve(data as T);
+				},
+				reject: fail,
+			});
+			try {
+				send(id);
+			} catch (error) {
+				fail(error);
+			}
+		});
+	}
+
+	private batchEngine(worker: Worker) {
+		return this.batchRequest<{ engine: "wasm" | "js" }>(
+			worker,
+			"batchEngine",
+			"Batched mesh engine check timeout",
+			(chunkId) =>
+				worker.postMessage({ type: "getBatchEngine", chunkId, meshContextId: this.meshContextId })
+		);
+	}
+
+	// Background tabs can suspend animation frames indefinitely. Dispose must
+	// still unwind the build, free completed geometries and release its leases.
+	private yieldBetweenBatches(): Promise<void> {
+		if (this.disposed) throw new Error("Mesh builder disposed");
+		return new Promise<void>((resolve, reject) => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const frame = requestAnimationFrame(() => {
+				timer = setTimeout(() => {
+					this.batchYields.delete(cancel);
+					resolve();
+				}, 0);
+			});
+			const cancel = (reason: Error) => {
+				cancelAnimationFrame(frame);
+				clearTimeout(timer);
+				reject(reason);
+			};
+			this.batchYields.add(cancel);
+		});
+	}
+
+	private accumulateChunk(worker: Worker, chunkData: BatchChunk): Promise<void> {
+		// Convert blocks to Int32Array if needed
+		let blocksArray: Int32Array;
+		if (chunkData.blocks instanceof Int32Array) {
+			blocksArray = chunkData.blocks;
+		} else {
+			blocksArray = new Int32Array(chunkData.blocks.length * 4);
+			for (let i = 0; i < chunkData.blocks.length; i++) {
+				const block = chunkData.blocks[i];
+				blocksArray[i * 4] = block[0];
+				blocksArray[i * 4 + 1] = block[1];
+				blocksArray[i * 4 + 2] = block[2];
+				blocksArray[i * 4 + 3] = block[3];
+			}
+		}
+
+		// Calculate origin
+		let minX = Infinity,
+			minY = Infinity,
+			minZ = Infinity;
+		for (let i = 0; i < blocksArray.length; i += 4) {
+			minX = Math.min(minX, blocksArray[i]);
+			minY = Math.min(minY, blocksArray[i + 1]);
+			minZ = Math.min(minZ, blocksArray[i + 2]);
+		}
+		const originX = isFinite(minX) ? minX : 0;
+		const originY = isFinite(minY) ? minY : 0;
+		const originZ = isFinite(minZ) ? minZ : 0;
+
+		return this.batchRequest(
+			worker,
+			"chunkAccumulated",
+			`Batched chunk build timeout for ${chunkData.chunk_x},${chunkData.chunk_y},${chunkData.chunk_z}`,
+			(chunkId) => {
+				const message = {
+					type: "buildChunkBatched",
+					chunkId,
+					chunkOrigin: [originX, originY, originZ],
+					apronBlocks: chunkData.apronBlocks,
+					meshContextId: this.meshContextId,
+				};
+				if (this.useSharedMemory && this.sharedMemoryPool) {
+					const sharedInputBuffer = this.sharedMemoryPool.writeChunkInput(
+						chunkId,
+						blocksArray,
+						originX,
+						originY,
+						originZ
+					);
+					worker.postMessage({ ...message, sharedInputBuffer });
+				} else {
+					worker.postMessage({ ...message, blocks: blocksArray }, [blocksArray.buffer]);
+				}
+			}
+		);
+	}
+
+	/** Merge chunks in fixed groups to bound intermediate and final mesh sizes. */
 	public async processChunksBatched(
-		allChunks: Array<{
-			blocks: Int32Array | number[][];
-			chunk_x: number;
-			chunk_y: number;
-			chunk_z: number;
-			// Neighbouring chunks' boundary blocks for cross-chunk face culling (occlusion only).
-			apronBlocks?: Int32Array;
-		}>,
+		allChunks: BatchChunk[],
 		onProgress?: (processed: number, total: number) => void
 	): Promise<THREE.Mesh[]> {
 		if (!this.paletteCache?.isReady) {
 			throw new Error("Palette cache not ready. Call precomputePaletteGeometries() first.");
 		}
-
-		if (this.workers.length === 0) {
-			this.initializeWorkers();
-		}
+		this.initializeWorkers();
 
 		const totalChunks = allChunks.length;
-		let globalProcessedCount = 0;
+		if (!totalChunks) return [];
+		const palette = this.paletteCache;
+		const checkPalette = () => {
+			if (this.disposed) throw new Error("Mesh builder disposed");
+			if (this.paletteCache !== palette) throw new Error("Palette changed during batch");
+		};
+		const SUB_BATCH_SIZE = 64;
+		const MIN_PARALLEL_CHUNKS = 8;
+		const meshes: THREE.Mesh[] = [];
+		const meshContextId = this.meshContextId;
+		let processed = 0;
+		let cancelled = false;
+		const accumulate = async (worker: Worker, start: number, end: number) => {
+			checkPalette();
+			worker.postMessage({ type: "startBatch", meshContextId });
+			for (let i = start; i < end; i++) {
+				checkPalette();
+				await this.accumulateChunk(worker, allChunks[i]);
+				if (cancelled) return;
+				if (this.disposed) throw new Error("Mesh builder disposed");
+				processed++;
+				onProgress?.(processed, totalChunks);
+			}
+		};
 
-		// CRITICAL: Split into sub-batches to avoid creating meshes that are too large
-		// Each sub-batch creates ~3 meshes (solid, transparent, etc.)
-		// Without this, a 256³ schematic creates 3 meshes with millions of vertices each = crash
-		const SUB_BATCH_SIZE = 64; // ~64 chunks per sub-batch = manageable mesh sizes
-		const allResultMeshes: THREE.Mesh[] = [];
-
-		const numSubBatches = Math.ceil(totalChunks / SUB_BATCH_SIZE);
-
-		// Acquire one worker exclusively for the whole batch so this works with a
-		// shared pool (other builders use other workers). Released in `finally`.
-		const batchWorker = await this.getFreeWorker();
+		const primary = await this.getFreeWorker();
+		let helper: Worker | undefined;
 		try {
-			for (let subBatchIdx = 0; subBatchIdx < numSubBatches; subBatchIdx++) {
-				if (this.disposed) throw new Error("Mesh builder disposed");
-				const subBatchStart = subBatchIdx * SUB_BATCH_SIZE;
-				const subBatchEnd = Math.min(subBatchStart + SUB_BATCH_SIZE, totalChunks);
-				const subBatchChunks = allChunks.slice(subBatchStart, subBatchEnd);
+			// Never wait for a second lease or take one from a shared pool.
+			// Avoid the extra worker handoff for small groups.
+			const shared = this.useWasmMeshBuilder && this.schematicRenderer.options.context;
+			if (!shared && totalChunks >= MIN_PARALLEL_CHUNKS && this.freeWorkers.length > 0)
+				helper = await this.getFreeWorker();
 
-				// Start batch mode on worker for this sub-batch
-				batchWorker.postMessage({ type: "startBatch", meshContextId: this.meshContextId });
-
-				// Process this sub-batch's chunks through the batch worker
-				for (const chunkData of subBatchChunks) {
-					if (this.disposed) throw new Error("Mesh builder disposed");
-					const requestId = this.newWorkerRequestId();
-
-					// Convert blocks to Int32Array if needed
-					let blocksArray: Int32Array;
-					if (chunkData.blocks instanceof Int32Array) {
-						blocksArray = chunkData.blocks;
-					} else {
-						blocksArray = new Int32Array(chunkData.blocks.length * 4);
-						for (let i = 0; i < chunkData.blocks.length; i++) {
-							const block = chunkData.blocks[i];
-							blocksArray[i * 4] = block[0];
-							blocksArray[i * 4 + 1] = block[1];
-							blocksArray[i * 4 + 2] = block[2];
-							blocksArray[i * 4 + 3] = block[3];
-						}
-					}
-
-					// Calculate origin
-					let minX = Infinity,
-						minY = Infinity,
-						minZ = Infinity;
-					for (let i = 0; i < blocksArray.length; i += 4) {
-						minX = Math.min(minX, blocksArray[i]);
-						minY = Math.min(minY, blocksArray[i + 1]);
-						minZ = Math.min(minZ, blocksArray[i + 2]);
-					}
-					const originX = isFinite(minX) ? minX : 0;
-					const originY = isFinite(minY) ? minY : 0;
-					const originZ = isFinite(minZ) ? minZ : 0;
-
-					// Wait for chunk to be accumulated
-					await new Promise<void>((resolve, reject) => {
-						const input = this.useSharedMemory ? this.sharedMemoryPool : null;
-						const timer = setTimeout(() => {
-							this.batchPendingChunks.delete(requestId);
-							input?.releaseBuffers(requestId);
-							reject(
-								new Error(
-									`Batched chunk build timeout for ${chunkData.chunk_x},${chunkData.chunk_y},${chunkData.chunk_z}`
-								)
-							);
-						}, 30000);
-						const cleanup = () => {
-							clearTimeout(timer);
-							input?.releaseBuffers(requestId);
-						};
-						this.batchPendingChunks.set(requestId, {
-							resolve: () => {
-								cleanup();
-								resolve();
-							},
-							reject: (err) => {
-								cleanup();
-								reject(err);
-							},
-						});
-
-						// Use SharedArrayBuffer if available
-						const message = {
-							type: "buildChunkBatched",
-							chunkId: requestId,
-							chunkOrigin: [originX, originY, originZ],
-							apronBlocks: chunkData.apronBlocks, // occlusion-only neighbour shell
-							meshContextId: this.meshContextId,
-						};
-						try {
-							if (input) {
-								const sharedInputBuffer = input.writeChunkInput(
-									requestId,
-									blocksArray,
-									originX,
-									originY,
-									originZ
-								);
-								batchWorker.postMessage({ ...message, sharedInputBuffer });
-							} else {
-								batchWorker.postMessage({ ...message, blocks: blocksArray }, [blocksArray.buffer]);
-							}
-						} catch (error) {
-							this.batchPendingChunks.delete(requestId);
-							cleanup();
-							reject(error);
-						}
-					});
-
-					globalProcessedCount++;
-					if (onProgress) {
-						onProgress(globalProcessedCount, totalChunks);
-					}
-				}
-
-				// Finish this sub-batch and get merged results
-				if (this.disposed) throw new Error("Mesh builder disposed");
-				const finishId = this.newWorkerRequestId();
-				const batchResult = await new Promise<any>((resolve, reject) => {
-					const timer = setTimeout(() => {
-						this.batchFinishRequests.delete(finishId);
-						reject(new Error("Batched mesh finalization timeout"));
-					}, 30000);
-					this.batchFinishRequests.set(finishId, {
-						resolve: (data) => {
-							clearTimeout(timer);
-							resolve(data);
-						},
-						reject: (error) => {
-							clearTimeout(timer);
-							reject(error);
-						},
-					});
-					try {
-						batchWorker.postMessage({
-							type: "finishBatch",
-							chunkId: finishId,
-							meshContextId: this.meshContextId,
-						});
-					} catch (error) {
-						this.batchFinishRequests.delete(finishId);
-						clearTimeout(timer);
-						reject(error);
-					}
-				});
-
-				// Create Three.js meshes from this sub-batch's merged data
-				if (this.disposed) throw new Error("Mesh builder disposed");
-				const subBatchMeshes = this.createMeshesFromBatchResult(batchResult);
-				allResultMeshes.push(...subBatchMeshes);
-
-				// Let browser breathe between sub-batches - use requestAnimationFrame for real breathing
-				// This allows the browser to render and process events
-				if (subBatchIdx < numSubBatches - 1) {
-					await new Promise<void>((r) => {
-						requestAnimationFrame(() => {
-							setTimeout(r, 0);
-						});
-					});
+			// WASM initialization can fail independently per worker. Check both
+			// before transferring any inputs so a mismatch can run on the primary.
+			if (helper && this.useWasmMeshBuilder) {
+				const [a, b] = await Promise.all([this.batchEngine(primary), this.batchEngine(helper)]);
+				if (a.engine !== b.engine) {
+					this.returnWorker(helper);
+					helper = undefined;
 				}
 			}
 
-			return allResultMeshes;
+			for (let start = 0; start < totalChunks; start += SUB_BATCH_SIZE) {
+				const end = Math.min(start + SUB_BATCH_SIZE, totalChunks);
+				let tail: ChunkResult[] | undefined;
+				if (helper && end - start >= MIN_PARALLEL_CHUNKS) {
+					// Contiguous halves keep exactly the same chunk, category and
+					// material order regardless of which worker finishes first.
+					const secondary = helper;
+					const mid = start + Math.ceil((end - start) / 2);
+					await Promise.all([accumulate(primary, start, mid), accumulate(secondary, mid, end)]);
+					const result = await this.batchRequest<{ chunks: ChunkResult[] }>(
+						secondary,
+						"batchFinished",
+						"Batched mesh finalization timeout",
+						(chunkId) => secondary.postMessage({ type: "takeBatch", chunkId, meshContextId })
+					);
+					tail = result.chunks;
+				} else {
+					await accumulate(primary, start, end);
+				}
+
+				// Transfer the compact half without copying its arrays. Merge once
+				// on the primary so only 64 chunks total await a world-space merge.
+				const result = await this.batchRequest<ChunkResult>(
+					primary,
+					"batchFinished",
+					"Batched mesh finalization timeout",
+					(chunkId) =>
+						primary.postMessage(
+							{ type: "finishBatch", chunkId, meshContextId, tail },
+							tail ? tail.flatMap(resultTransferables) : []
+						)
+				);
+				checkPalette();
+				meshes.push(...this.createMeshesFromBatchResult(result));
+				if (end < totalChunks) await this.yieldBetweenBatches();
+			}
+			return meshes;
 		} catch (error) {
-			allResultMeshes.forEach((mesh) => mesh.geometry.dispose());
+			cancelled = true;
+			// Stop the other half immediately, including its timer and SAB lease.
+			for (const worker of [primary, helper]) {
+				if (!worker || this.disposed) continue;
+				this.batchRequests.get(worker)?.reject(error);
+				try {
+					worker.postMessage({ type: "cancelBatch", meshContextId });
+				} catch {
+					// Keep the original error if the worker's transport also failed.
+				}
+			}
+			meshes.forEach((mesh) => mesh.geometry.dispose());
 			throw error;
 		} finally {
-			// Release the batch worker back to the (possibly shared) pool.
-			this.returnWorker(batchWorker);
+			this.returnWorker(primary);
+			if (helper) this.returnWorker(helper);
 		}
 	}
 
@@ -2135,10 +2164,9 @@ export class WorldMeshBuilder {
 		// Reject any pending requests before destroying workers
 		this.pendingRequests.forEach((request) => request.reject(disposed));
 		this.pendingRequests.clear();
-		for (const request of this.batchPendingChunks.values()) request.reject(disposed);
-		this.batchPendingChunks.clear();
-		for (const request of this.batchFinishRequests.values()) request.reject(disposed);
-		this.batchFinishRequests.clear();
+		for (const request of this.batchRequests.values()) request.reject(disposed);
+		for (const cancel of this.batchYields) cancel(disposed);
+		this.batchYields.clear();
 
 		if (this.paletteCache) this.invalidateCache();
 

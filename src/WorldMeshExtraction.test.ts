@@ -5,19 +5,26 @@ import type { SchematicRendererContext } from "./SchematicRendererContext";
 import type { Cubane } from "./cubane";
 import type { ChunkMeshes } from "./types";
 
-const { postMessage } = vi.hoisted(() => ({ postMessage: vi.fn() }));
-vi.mock("nucleation", () => ({ default: vi.fn(), SchematicWrapper: class {} }));
-vi.mock("./workers/MeshBuilder.worker?worker&inline", () => ({
-	default: class {
+const { postMessage, started, MockWorker } = vi.hoisted(() => {
+	const postMessage = vi.fn();
+	const started = vi.fn();
+	class MockWorker {
 		postMessage = postMessage;
 		terminate = vi.fn();
-	},
-}));
-vi.mock("./workers/MeshBuilderWasm.worker?worker&inline", () => ({ default: class {} }));
+		constructor() {
+			started(this);
+		}
+	}
+	return { postMessage, started, MockWorker };
+});
+vi.mock("nucleation", () => ({ default: vi.fn(), SchematicWrapper: class {} }));
+vi.mock("./workers/MeshBuilder.worker?worker&inline", () => ({ default: MockWorker }));
+vi.mock("./workers/MeshBuilderWasm.worker?worker&inline", () => ({ default: MockWorker }));
 import { WorldMeshBuilder } from "./WorldMeshBuilder";
 import { MaterialRegistry } from "./MaterialRegistry";
 import { buildChestBlockMesh } from "./meshing/ChestModels";
 import { AssetLoader } from "./cubane/AssetLoader";
+import { MeshBuilderWorkerRuntime } from "./workers/MeshBuilderWorkerRuntime";
 import { getSharedMemoryPool } from "./workers/SharedMemoryManager";
 
 interface PaletteDescriptor {
@@ -37,18 +44,19 @@ const builders: WorldMeshBuilder[] = [];
 const models: THREE.Object3D[] = [];
 
 // Run the real constructor; mock only asset loading and worker transport.
-function createBuilder(getBlockMesh: (state: string) => Promise<THREE.Object3D>) {
+function createBuilder(
+	getBlockMesh: (state: string) => Promise<THREE.Object3D>,
+	maxWorkers = 1,
+	wasm = false,
+	options: SchematicRenderer["options"] = {}
+) {
+	options.gpuComputeOptions = { enabled: false };
+	options.wasmMeshBuilderOptions = { enabled: wasm, maxWorkers };
 	const builder = new WorldMeshBuilder(
-		{
-			options: {
-				gpuComputeOptions: { enabled: false },
-				wasmMeshBuilderOptions: { enabled: false, maxWorkers: 1 },
-			},
-		} as SchematicRenderer,
+		{ options } as SchematicRenderer,
 		{
 			getBlockMesh,
 			getBlockOptimizationData: async () => null,
-			// No pack hash keeps the persistent palette cache out of these tests.
 			getAssetLoader: () => ({ getResourcePackHash: () => "" }),
 		} as unknown as Cubane
 	);
@@ -82,7 +90,8 @@ function paletteSentToWorker(): PaletteDescriptor[] {
 }
 
 beforeEach(() => {
-	postMessage.mockClear();
+	postMessage.mockReset();
+	started.mockClear();
 	vi.spyOn(console, "log").mockImplementation(() => {});
 	vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -125,11 +134,15 @@ describe("shared mesh worker lifetime", () => {
 				{
 					options: {
 						context,
+						meshBuildingMode: "gpu-pull",
 						gpuComputeOptions: { enabled: false },
-						wasmMeshBuilderOptions: { enabled: true, maxWorkers: 1 },
+						// A sibling already created the shared pool with just one worker.
+						wasmMeshBuilderOptions: { enabled: true, maxWorkers: 4 },
 					},
 				} as SchematicRenderer,
-				{ getAssetLoader: () => ({ getResourcePackHash: () => "" }) } as unknown as Cubane
+				{
+					getAssetLoader: () => ({ getResourcePackHash: () => "" }),
+				} as unknown as Cubane
 			);
 			builders.push(builder);
 			return builder;
@@ -161,11 +174,19 @@ describe("shared mesh worker lifetime", () => {
 			const queued = old.getChunkGeometries(chunk());
 			const sibling = next.getChunkGeometries(chunk());
 			await vi.waitFor(() => expect(requests("buildChunk")).toHaveLength(1));
+			expect(started).not.toHaveBeenCalled();
 			expect(context.sharedWorkerQueue).toHaveLength(2);
 
 			old.dispose();
 			await vi.waitFor(() => expect(requests("buildChunk")).toHaveLength(2));
 			const [stale, current] = requests("buildChunk");
+			expect(requests("updatePalette").map((m) => m.meshContextId)).toEqual([
+				stale.meshContextId,
+				current.meshContextId,
+			]);
+			expect(requests("disposeContext")).toEqual([
+				{ type: "disposeContext", meshContextId: stale.meshContextId },
+			]);
 			expect(current.chunkId).not.toBe(stale.chunkId);
 			expect(context.sharedWorkerQueue).toHaveLength(0);
 			const result = { type: "chunkBuilt", meshes: [], origin: [16, 0, 0] };
@@ -219,6 +240,10 @@ describe("shared mesh worker lifetime", () => {
 			await cancelled;
 			await vi.waitFor(() => expect(requests("buildChunkBatched")).toHaveLength(2));
 			const [, current] = requests("buildChunkBatched");
+			expect(requests("updatePalette").map((m) => m.meshContextId)).toEqual([
+				stale.meshContextId,
+				current.meshContextId,
+			]);
 			reply({
 				type: "chunkAccumulated",
 				chunkId: current.chunkId,
@@ -244,6 +269,177 @@ describe("shared mesh worker lifetime", () => {
 			expect(context.sharedFreeWorkers).toHaveLength(1);
 			expect(stale.sharedInputBuffer).toBeInstanceOf(SharedArrayBuffer);
 			expect(released.mock.calls).toEqual([[stale.chunkId], [current.chunkId]]);
+		}
+	);
+});
+
+describe("batched mesh scheduling", () => {
+	const chunks = (count: number) =>
+		Array.from({ length: count }, (_, i) => ({
+			chunk_x: i,
+			chunk_y: 0,
+			chunk_z: 0,
+			blocks: Int32Array.of(i * 16, -1, 0, i % 3),
+			apronBlocks: Int32Array.of(i * 16 - 1, -1, 0, 0),
+		}));
+
+	// Keep the real JS worker and transfer/detach both ways. Only the WASM
+	// startup result and optional first-chunk delay are simulated.
+	function runBatchWorkers(engines: string[] = []) {
+		const workers = new Map<Worker, MeshBuilderWorkerRuntime>();
+		const transport = {
+			delayFirstChunk: false,
+			resume: (): void => {
+				throw new Error("No suspended chunk");
+			},
+		};
+		postMessage.mockImplementation(function (this: Worker, message, transfer = []) {
+			const reply = (result: unknown, buffers?: Transferable[]) => {
+				const data = structuredClone(result, { transfer: buffers });
+				queueMicrotask(() => this.onmessage?.call(this, { data } as MessageEvent));
+			};
+			if (message.type === "getBatchEngine") {
+				reply({ ...message, type: "batchEngine", engine: engines.shift() });
+				return;
+			}
+			let runtime = workers.get(this);
+			if (!runtime) {
+				runtime = new MeshBuilderWorkerRuntime(reply);
+				workers.set(this, runtime);
+			}
+			const request = structuredClone(message, { transfer });
+			if (transport.delayFirstChunk && request.chunkOrigin?.[0] === 0) {
+				transport.resume = () => runtime.handle(request);
+				return;
+			}
+			runtime.handle(request);
+		});
+		return transport;
+	}
+
+	it.each([
+		["wasm", "js"],
+		["js", "wasm"],
+		["wasm", "wasm"],
+		["js", "js"],
+	])("checks the engines before dispatch (primary %s, helper %s)", async (primary, helper) => {
+		runBatchWorkers([primary, helper]);
+		const builder = createBuilder(async () => box(), 2, true, { meshBuildingMode: "batched" });
+		await builder.precomputePaletteGeometries([]);
+		await builder.processChunksBatched(chunks(12));
+		const workersFor = (type: string) =>
+			postMessage.mock.contexts.filter((_, i) => postMessage.mock.calls[i][0].type === type);
+		const checked = workersFor("getBatchEngine");
+		expect(checked).toHaveLength(2);
+		const active = workersFor("buildChunkBatched");
+		expect(active).toHaveLength(12);
+		expect(new Set(active)).toEqual(new Set(primary === helper ? checked : [checked[0]]));
+	});
+
+	it.each([false, true])(
+		"matches serial buffers and groups with reversed worker completion (SAB: %s)",
+		async (shared) => {
+			vi.spyOn(getSharedMemoryPool(), "usingSharedMemory").mockReturnValue(shared);
+			// Delay the first chunk so the entire second half can finish ahead of it.
+			const transport = runBatchWorkers();
+			let parallel = false;
+			const run = async (maxWorkers: number) => {
+				const builder = createBuilder(
+					async (name) =>
+						box({
+							transparent: name.endsWith("blend"),
+							color: name.endsWith("red") ? "red" : "white",
+						}),
+					maxWorkers
+				);
+				await builder.precomputePaletteGeometries(
+					["stone", "red", "blend"].map((name) => ({ name }))
+				);
+				const progress = vi.fn();
+				const input = chunks(73);
+				transport.delayFirstChunk = parallel;
+				const build = builder.processChunksBatched(input, progress);
+				if (parallel) {
+					await vi.waitFor(() => expect(progress).toHaveBeenCalledTimes(32));
+					expect(
+						postMessage.mock.calls.filter(([m]) => m.type === "buildChunkBatched")
+					).toHaveLength(33);
+					transport.resume();
+				}
+				const meshes = await build;
+				expect(progress.mock.calls).toEqual(input.map((_, i) => [i + 1, input.length]));
+				expect(input.every((chunk) => chunk.blocks.byteLength === (shared ? 16 : 0))).toBe(true);
+				return meshes.map((mesh) => {
+					const { attributes, groups, index } = mesh.geometry;
+					mesh.geometry.dispose();
+					return {
+						name: mesh.name,
+						groups,
+						index: index?.array,
+						positions: attributes.position.array,
+						normals: attributes.normal.array,
+						uvs: attributes.uv.array,
+					};
+				});
+			};
+			const serial = await run(1);
+			expect(serial.map((m) => m.name)).toEqual([
+				"batched_solid",
+				"batched_transparent",
+				"batched_solid",
+				"batched_transparent",
+			]);
+			postMessage.mockClear();
+			parallel = true;
+			expect(await run(4)).toEqual(serial);
+			expect(postMessage.mock.calls.filter(([m]) => m.type === "takeBatch")).toHaveLength(2);
+		}
+	);
+
+	it.each(["error", "timeout", "dispose"])(
+		"cancels both outstanding chunks on %s",
+		async (failure) => {
+			vi.spyOn(getSharedMemoryPool(), "usingSharedMemory").mockReturnValue(true);
+			const builder = createBuilder(async () => box(), 2);
+			await builder.precomputePaletteGeometries([]);
+			const requests = () =>
+				postMessage.mock.calls.map(([m]) => m).filter((m) => m.type === "buildChunkBatched");
+			const progress = vi.fn();
+			vi.useFakeTimers();
+			try {
+				const build = builder.processChunksBatched(chunks(12), progress);
+				const cancelled = expect(build).rejects.toThrow(/failed|timeout|disposed/);
+				await vi.advanceTimersByTimeAsync(0);
+				const pending = requests();
+				expect(pending).toHaveLength(2);
+				for (const m of pending)
+					expect(getSharedMemoryPool().getInputBuffer(m.chunkId)).toBeDefined();
+				if (failure === "dispose") builder.dispose();
+				else if (failure === "timeout") await vi.advanceTimersByTimeAsync(30000);
+				else {
+					const worker = postMessage.mock.contexts[
+						postMessage.mock.calls.findIndex(([m]) => m === pending[1])
+					] as Worker;
+					worker.onmessage?.call(worker, {
+						data: { ...pending[1], type: "error", error: "failed" },
+					} as MessageEvent);
+				}
+				await cancelled;
+				for (const m of pending)
+					expect(getSharedMemoryPool().getInputBuffer(m.chunkId)).toBeUndefined();
+				expect(requests()).toHaveLength(2);
+				expect(progress).not.toHaveBeenCalled();
+				expect(vi.getTimerCount()).toBe(0);
+				if (failure !== "dispose") {
+					const next = expect(builder.processChunksBatched(chunks(12))).rejects.toThrow("disposed");
+					await vi.advanceTimersByTimeAsync(0);
+					expect(requests()).toHaveLength(4);
+					builder.dispose();
+					await next;
+				}
+			} finally {
+				vi.useRealTimers();
+			}
 		}
 	);
 });

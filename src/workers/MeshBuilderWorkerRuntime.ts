@@ -104,6 +104,9 @@ export class MeshBuilderWorkerRuntime {
 					context.batch = [];
 					this.send({ type: "batchStarted", meshContextId });
 					break;
+				case "cancelBatch":
+					context.batch = [];
+					break;
 				case "buildChunk": {
 					const result = this.build(message, context.palette, meshContextId);
 					this.send(
@@ -118,7 +121,19 @@ export class MeshBuilderWorkerRuntime {
 					this.send({ type: "chunkAccumulated", meshContextId, chunkId, timings: result.timings });
 					break;
 				}
+				case "takeBatch": {
+					// Move the helper's compact, origin-relative chunks without
+					// allocating another set of merged world-space buffers.
+					const chunks = context.batch;
+					context.batch = [];
+					this.send(
+						{ type: "batchFinished", meshContextId, chunkId, chunks },
+						chunks.flatMap(resultTransferables)
+					);
+					break;
+				}
 				case "finishBatch": {
+					if (message.tail) context.batch.push(...message.tail);
 					const result = mergeChunkResults(context.batch);
 					context.batch = [];
 					this.send(
