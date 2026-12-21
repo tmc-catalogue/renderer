@@ -54,6 +54,7 @@ function scene() {
 			}),
 		},
 		options: { chunkSideLength: 16, meshBuildingMode: "batched" },
+		setEntitiesVisible: SchematicRenderer.prototype.setEntitiesVisible,
 		setEntityHitboxesVisible: SchematicRenderer.prototype.setEntityHitboxesVisible,
 		invalidate: vi.fn(),
 		schematicManager: {
@@ -188,6 +189,54 @@ describe("SchematicViewer.pickBlock", () => {
 		expect(pick()?.id).toBe("minecraft:dirt");
 		await viewer.undoReplace();
 		expect(pick()?.id).toBe("minecraft:stone");
+	});
+});
+
+describe("SchematicViewer entity inspection", () => {
+	it("keeps identical frames distinct, picks the nearest surface and respects visibility and layers", async () => {
+		const schematic = wrapper();
+		schematic.set_block(0, 0, 0, "minecraft:stone");
+		schematic.set_block(0, 1, 0, "minecraft:stone");
+		for (const z of [1.03125, 2.03125])
+			schematic.addEntityFromSnbt(`{id:"minecraft:item_frame",Pos:[0.5d,0.5d,${z}d],Facing:3b}`);
+		const { viewer, source, pick } = await openForPicking(schematic);
+		const nearest = viewer.pick(50, 50);
+		expect(nearest).toMatchObject({
+			kind: "entity",
+			id: "minecraft:item_frame",
+			position: { x: 0.5, y: 0.5, z: 2.03125 },
+			nbt: { Facing: 3 },
+		});
+		if (nearest?.kind !== "entity") throw new Error("missing frame");
+		viewer.highlightEntity(nearest);
+		expect((viewer as any).highlight.visible).toBe(true);
+		expect(pick()?.id).toBe("minecraft:stone");
+		viewer.setEntityHitboxesVisible(true);
+		const instances = source.group.children.filter((child) => child instanceof THREE.InstancedMesh);
+		expect(instances.length).toBeGreaterThan(0);
+		viewer.setEntitiesVisible(false);
+		expect(viewer.entitiesVisible).toBe(false);
+		expect(source.group.getObjectByName("EntityHitboxes")?.visible).toBe(false);
+		expect(instances.every((part) => !part.visible)).toBe(true);
+		expect(viewer.pick(50, 50)).toMatchObject({ kind: "block", id: "minecraft:stone" });
+		viewer.setEntitiesVisible(true);
+		expect(instances.every((part) => part.visible)).toBe(true);
+		expect(source.group.getObjectByName("EntityHitboxes")?.visible).toBe(true);
+		expect(viewer.pick(50, 50)).toBe(nearest);
+		await viewer.setLayerView({ top: 1, single: true });
+		expect(viewer.pick(50, 50)).toBeNull();
+		viewer.highlightEntity(nearest);
+		expect((viewer as any).highlight.visible).toBe(false);
+	});
+
+	it("occludes an unbatched entity behind a wall and picks it through a hidden block", async () => {
+		const schematic = wrapper();
+		schematic.set_block(0, 0, 1, "minecraft:stone");
+		schematic.addEntityFromSnbt('{id:"minecraft:experience_orb",Pos:[0.5d,0.5d,0.5d]}');
+		const { viewer, source } = await openForPicking(schematic);
+		expect(viewer.pick(50, 50)).toMatchObject({ kind: "block", id: "minecraft:stone" });
+		source.hiddenCells.add("0,0,1");
+		expect(viewer.pick(50, 50)).toMatchObject({ kind: "entity", id: "minecraft:experience_orb" });
 	});
 });
 

@@ -1,6 +1,7 @@
 // managers/SchematicObject.ts
 import * as THREE from "three";
 import { SchematicEntities } from "../meshing/SchematicEntities";
+import type { PickedEntity } from "../meshing/EntityPicking";
 import { carryAtlasSampling } from "../cubane/AtlasSampling";
 import { instanceEntityMeshes, type EntityInstancingStats } from "../meshing/EntityInstancing";
 import {
@@ -1005,14 +1006,32 @@ export class SchematicObject extends EventEmitter {
 	}
 
 	private entityAssets?: SchematicEntities;
+	private entityObjects: THREE.Object3D[] = [];
 	private entityHitboxes?: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+
+	public setEntitiesVisible(visible: boolean): void {
+		for (const object of this.entityObjects) object.visible = visible;
+		if (this.entityHitboxes) this.entityHitboxes.visible = visible;
+	}
+
+	public pickEntity(raycaster: THREE.Raycaster) {
+		if (!this.group.visible || this.schematicRenderer.options.showEntities === false) return;
+		return this.entityAssets?.picking.pick(this.entityObjects, raycaster);
+	}
+
+	public entityBounds(entity: PickedEntity) {
+		return this.entityAssets?.picking.box(entity);
+	}
 
 	/** Toggle the helper without rebuilding terrain, entity models or their instance buffers. */
 	public setEntityHitboxesVisible(visible: boolean): void {
 		if (visible) {
 			if (this.disposed || this.entityHitboxes) return;
 			this.entityHitboxes = this.entityAssets?.hitboxes?.build();
-			if (this.entityHitboxes) this.group.add(this.entityHitboxes);
+			if (this.entityHitboxes) {
+				this.entityHitboxes.visible = this.schematicRenderer.options.showEntities !== false;
+				this.group.add(this.entityHitboxes);
+			}
 		} else if (this.entityHitboxes) {
 			this.entityHitboxes.removeFromParent();
 			this.entityHitboxes.geometry.dispose();
@@ -1106,11 +1125,13 @@ export class SchematicObject extends EventEmitter {
 					);
 					let entities: THREE.Object3D[] = built;
 					if (this.schematicRenderer.options.instanceEntities !== false) {
-						const instanced = instanceEntityMeshes(built);
+						const instanced = instanceEntityMeshes(built, 2, this.entityAssets.picking);
 						entities = instanced.objects;
 						this.entityInstancingStats = instanced.stats;
 					}
 					this.applyPropertiesToObjects(entities);
+					this.entityObjects = entities;
+					this.setEntitiesVisible(this.schematicRenderer.options.showEntities !== false);
 					for (const entity of entities) this.group.add(entity);
 					if (this.schematicRenderer.options.showEntityHitboxes)
 						this.setEntityHitboxesVisible(true);
@@ -2949,6 +2970,8 @@ export class SchematicObject extends EventEmitter {
 		this.setEntityHitboxesVisible(false);
 		this.entityAssets?.dispose();
 		this.entityAssets = undefined;
+		this.entityObjects = [];
+		this.entityInstancingStats = undefined;
 		this.disposeRenderingBoundsHelper();
 		const roots = new Set<THREE.Object3D>([...this.meshes, ...this.group.children]);
 		for (const objects of this.chunkMeshes?.values() ?? [])

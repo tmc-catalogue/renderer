@@ -86,21 +86,30 @@ export class BlockShapes {
 
 	/** `ray` is in the cell's local space. */
 	hit(state: string, ray: THREE.Ray): boolean {
+		return Number.isFinite(this.distance(state, ray));
+	}
+
+	/** Nearest triangle, so entities can be compared to the actual block surface. */
+	distance(state: string, ray: THREE.Ray): number {
 		if (!this.shapes.has(state)) {
 			void this.prefetch([state]);
-			return true;
 		}
 		const shape = this.shapes.get(state);
-		if (!shape) return true;
-		if (!ray.intersectsBox(shape.box)) return false;
+		if (!shape) {
+			if (FULL_BOX.containsPoint(ray.origin)) return 0;
+			return ray.intersectBox(FULL_BOX, point) ? ray.origin.distanceTo(point) : Infinity;
+		}
+		if (!ray.intersectsBox(shape.box)) return Infinity;
 		const t = shape.triangles;
+		let distance = Infinity;
 		for (let i = 0; i < t.length; i += 9) {
 			a.set(t[i], t[i + 1], t[i + 2]);
 			b.set(t[i + 3], t[i + 4], t[i + 5]);
 			c.set(t[i + 6], t[i + 7], t[i + 8]);
-			if (ray.intersectTriangle(a, b, c, false, point)) return true;
+			if (ray.intersectTriangle(a, b, c, false, point))
+				distance = Math.min(distance, ray.origin.distanceTo(point));
 		}
-		return false;
+		return distance;
 	}
 }
 

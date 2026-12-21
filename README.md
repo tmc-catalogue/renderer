@@ -34,8 +34,20 @@ import { createSchematicViewer } from "schematic-renderer";
 
 const viewer = await createSchematicViewer(document.querySelector("#viewer"), {
 	vanillaPackUrl: "/pack.zip",
+	entitiesVisible: true,
+	rendererOptions: { enableAnimatedTextures: true },
 });
 await viewer.load("/build.litematic");
+```
+
+Entities are visible by default. Call `viewer.setEntitiesVisible(false)` to hide them and their hitboxes, and read `viewer.entitiesVisible` for the current setting. The example opts into texture animation, which defaults to off.
+
+`viewer.pick(clientX, clientY)` returns the nearest visible entity or block, or `null`. Entity results include a namespaced `id`, fractional schematic `position`, and decoded `nbt`. Pass the original result to `highlightEntity` while its view is active.
+
+```js
+const hit = viewer.pick(event.clientX, event.clientY);
+if (hit?.kind === "entity") viewer.highlightEntity(hit);
+else viewer.highlightBlock(hit?.position ?? null);
 ```
 
 ## Credits

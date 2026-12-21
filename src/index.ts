@@ -17,6 +17,8 @@ export type {
 	LayerView,
 	MaterialCount,
 	PickedBlock,
+	PickedEntity,
+	PickedTarget,
 	SchematicFormat,
 	SchematicInfo,
 	ViewerStatus,

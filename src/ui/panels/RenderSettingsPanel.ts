@@ -34,6 +34,7 @@ export interface RenderSettings {
 	slicerVisible: boolean;
 	showGrid: boolean;
 	showAxes: boolean;
+	showEntities: boolean;
 	showEntityHitboxes: boolean;
 	ambientLightIntensity: number;
 	directionalLightIntensity: number;
@@ -62,6 +63,7 @@ const DEFAULT_RENDER_SETTINGS: RenderSettings = {
 	slicerVisible: false,
 	showGrid: false,
 	showAxes: false,
+	showEntities: true,
 	showEntityHitboxes: false,
 	ambientLightIntensity: 2.2,
 	directionalLightIntensity: 1.0,
@@ -77,6 +79,7 @@ export class RenderSettingsPanel extends BasePanel {
 	private cameraModeSelect!: HTMLSelectElement;
 	private isometricControls!: HTMLDivElement;
 	private backgroundControls!: HTMLDivElement;
+	private entitiesToggle!: HTMLLabelElement;
 	private hitboxesToggle!: HTMLLabelElement;
 
 	constructor(options: BasePanelOptions) {
@@ -128,6 +131,7 @@ export class RenderSettingsPanel extends BasePanel {
 		}
 
 		this.settings.gammaValue = this.renderer.options.gamma ?? 0.5;
+		this.settings.showEntities = this.renderer.options.showEntities ?? true;
 		this.settings.showEntityHitboxes = this.renderer.options.showEntityHitboxes ?? false;
 	}
 
@@ -472,6 +476,8 @@ export class RenderSettingsPanel extends BasePanel {
 		});
 		section.appendChild(createSettingRow("Show Axes", axesToggle));
 
+		this.entitiesToggle = this.createEntitiesToggle();
+		section.appendChild(createSettingRow("Show Entities", this.entitiesToggle));
 		this.hitboxesToggle = this.createHitboxesToggle();
 		section.appendChild(createSettingRow("Entity Hitboxes", this.hitboxesToggle));
 
@@ -491,6 +497,22 @@ export class RenderSettingsPanel extends BasePanel {
 		);
 
 		return section;
+	}
+
+	private createEntitiesToggle(): HTMLLabelElement {
+		return createToggle(this.settings.showEntities, (enabled) => {
+			this.renderer.setEntitiesVisible(enabled);
+			this.emitChange(this.settings);
+		});
+	}
+
+	public syncEntities(visible: boolean): void {
+		this.settings.showEntities = visible;
+		if (this.entitiesToggle.querySelector("input")?.checked !== visible) {
+			const next = this.createEntitiesToggle();
+			this.entitiesToggle.replaceWith(next);
+			this.entitiesToggle = next;
+		}
 	}
 
 	private createHitboxesToggle(): HTMLLabelElement {
@@ -670,6 +692,7 @@ export class RenderSettingsPanel extends BasePanel {
 		this.renderer.renderManager?.setGamma(this.settings.gammaValue);
 		this.renderer.sceneManager.showGrid = this.settings.showGrid;
 		this.renderer.sceneManager.showAxes = this.settings.showAxes;
+		this.renderer.setEntitiesVisible(this.settings.showEntities);
 		this.renderer.setEntityHitboxesVisible(this.settings.showEntityHitboxes);
 		this.applyLightIntensity("ambientLight", this.settings.ambientLightIntensity);
 		this.applyLightIntensity("directionalLight", this.settings.directionalLightIntensity);

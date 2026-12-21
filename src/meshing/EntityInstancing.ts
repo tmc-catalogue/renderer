@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { EntityPicking } from "./EntityPicking";
 
 export interface EntityInstancingStats {
 	/** Mesh draws the entities would have taken without instancing. */
@@ -62,7 +63,8 @@ function hasRenderable(root: THREE.Object3D) {
  */
 export function instanceEntityMeshes(
 	roots: THREE.Object3D[],
-	minInstances = 2
+	minInstances = 2,
+	picking?: EntityPicking
 ): EntityInstancingResult {
 	const buckets = new Map<string, Part[]>();
 	let meshesBefore = 0;
@@ -114,6 +116,7 @@ export function instanceEntityMeshes(
 		batch.userData.instancedEntities = true;
 		// Which entity each instance belongs to, for picking and inspection.
 		batch.userData.entityIds = parts.map((part) => part.entityId);
+		picking?.batch(batch, parts);
 		batches.push(batch);
 		instancedParts += parts.length;
 	}

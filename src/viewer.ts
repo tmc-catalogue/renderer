@@ -10,6 +10,7 @@
 import * as THREE from "three";
 import { SchematicRenderer } from "./SchematicRenderer";
 import type { SchematicObject } from "./managers/SchematicObject";
+import type { PickedEntity } from "./meshing/EntityPicking";
 import { SchematicBlocks, fluidPaletteStates, type BlockBounds } from "./meshing/SchematicBlocks";
 import { BlockShapes, isPickable } from "./viewer/BlockShapes";
 import type { SchematicWrapper } from "./nucleationExports";
@@ -34,6 +35,8 @@ import { paletteState } from "./meshing/BlockStates";
 import { NavCube } from "./viewer/NavCube";
 
 export type { ViewMode };
+export type { PickedEntity };
+export type PickedTarget = (PickedBlock & { kind: "block" }) | PickedEntity;
 
 export type ViewerMode = "auto" | "gpu" | "cpu";
 export type ViewerControls = "orbit" | "fps";
@@ -73,6 +76,8 @@ export interface SchematicViewerOptions {
 	rendererOptions?: Record<string, unknown>;
 	/** Show the ground grid under the build (default true). */
 	grid?: boolean;
+	/** Show saved entities (default true). Also governs their hitboxes and picking. */
+	entitiesVisible?: boolean;
 	/** Show entity hitboxes (default false). */
 	entityHitboxes?: boolean;
 }
@@ -197,6 +202,7 @@ export class SchematicViewer {
 	} | null = null;
 	private flySpeedListeners = new Set<(speed: number) => void>();
 	private highlight: THREE.LineSegments | null = null;
+	private highlightingEntity = false;
 	private blockShapes?: BlockShapes;
 	private source: any = null;
 	private observedSource: any = null;
@@ -275,10 +281,14 @@ export class SchematicViewer {
 				wasmMeshBuilderOptions: { enabled: true, greedyMeshingEnabled: false },
 				vanillaPackAssetsUrl: this.options.vanillaPackAssetsUrl,
 				...(this.options.rendererOptions || {}),
+				showEntities: this.entitiesVisible,
 				showEntityHitboxes: this.entityHitboxesVisible,
 			} as any
 		);
 		this.renderer = renderer as any;
+		renderer.eventEmitter.on("entitiesVisibilityChanged", (visible: boolean) => {
+			if (!visible && this.highlightingEntity) this.highlightEntity(null);
+		});
 		// Plan and Explore handle movement keys themselves. Disable the raw
 		// renderer's WASD glide layer so Orbit only uses pointer controls.
 		const flavor: ViewerControls = this.options.controls ?? "orbit";
@@ -710,6 +720,19 @@ export class SchematicViewer {
 		return this.grid?.visible ?? false;
 	}
 
+	setEntitiesVisible(visible: boolean): void {
+		if (this.renderer) this.renderer.setEntitiesVisible(visible);
+		else this.options = { ...this.options, entitiesVisible: visible };
+	}
+
+	get entitiesVisible(): boolean {
+		return (
+			this.renderer?.options.showEntities ??
+			this.options.entitiesVisible ??
+			this.options.rendererOptions?.showEntities !== false
+		);
+	}
+
 	setEntityHitboxesVisible(visible: boolean): void {
 		if (this.renderer) this.renderer.setEntityHitboxesVisible(visible);
 		else this.options = { ...this.options, entityHitboxes: visible };
@@ -1113,11 +1136,7 @@ export class SchematicViewer {
 		};
 	}
 
-	/**
-	 * The block under a viewport point (client coordinates). Steps the view ray through
-	 * the block grid, because the GPU path's geometry can't be raycast by three.js.
-	 */
-	pickBlock(clientX: number, clientY: number): PickedBlock | null {
+	private viewRay(clientX: number, clientY: number) {
 		const schematic = this.displayedSchematic;
 		const cm = (this.renderer as any)?.cameraManager;
 		if (!schematic || !cm || !this.canvas || this.slice?.hasOutdatedMeshes) return null;
@@ -1128,11 +1147,39 @@ export class SchematicViewer {
 		);
 		const raycaster = new THREE.Raycaster();
 		raycaster.setFromCamera(ndc, cm.activeCamera.camera);
+		schematic.group.updateWorldMatrix(true, false);
+		return raycaster;
+	}
+
+	/** The nearest visible entity or block under a viewport point (client coordinates). */
+	pick(clientX: number, clientY: number): PickedTarget | null {
+		const raycaster = this.viewRay(clientX, clientY);
+		if (!raycaster) return null;
+		const hit = this.displayedSchematic.pickEntity(raycaster);
+		const block = this.traceBlock(raycaster.ray, hit?.distance);
+		return block ? { kind: "block", ...block } : (hit?.entity ?? null);
+	}
+
+	/** Block-only picking for block editing, even when an entity is in front. */
+	pickBlock(clientX: number, clientY: number): PickedBlock | null {
+		const raycaster = this.viewRay(clientX, clientY);
+		return raycaster ? this.traceBlock(raycaster.ray) : null;
+	}
+
+	// Step through the grid because the GPU path's geometry cannot be raycast by Three.js.
+	private traceBlock(worldRay: THREE.Ray, entityDistance?: number): PickedBlock | null {
+		const schematic = this.displayedSchematic;
 		const box = this.localBounds(schematic, true);
 		if (!box) return null;
-		schematic.group.updateWorldMatrix(true, false);
 		const inverse = schematic.group.matrixWorld.clone().invert();
-		const ray = raycaster.ray.applyMatrix4(inverse);
+		const ray = worldRay.clone().applyMatrix4(inverse);
+		const limit =
+			entityDistance === undefined
+				? Infinity
+				: worldRay
+						.at(entityDistance, new THREE.Vector3())
+						.applyMatrix4(inverse)
+						.distanceTo(ray.origin);
 		const entry = box.containsPoint(ray.origin)
 			? ray.origin.clone()
 			: ray.intersectBox(box, new THREE.Vector3());
@@ -1178,7 +1225,9 @@ export class SchematicViewer {
 				if (state && isPickable(state)) {
 					local.origin.copy(ray.origin).sub(cell);
 					local.direction.copy(ray.direction);
-					if (this.shapes.hit(state, local)) return this.describeBlock(blocks, cell, state);
+					const distance = this.shapes.distance(state, local);
+					if (Number.isFinite(distance))
+						return distance <= limit ? this.describeBlock(blocks, cell, state) : null;
 				}
 			}
 			if (tMax.x < tMax.y && tMax.x < tMax.z) {
@@ -1240,10 +1289,37 @@ export class SchematicViewer {
 		});
 	}
 
+	/** Outline a result from pick(). Results from an earlier view clear the outline. */
+	highlightEntity(entity: PickedEntity | null): void {
+		const bounds =
+			entity && this.entitiesVisible ? this.displayedSchematic?.entityBounds(entity) : null;
+		this.highlightingEntity = !!bounds;
+		this.highlightBox(bounds);
+	}
+
 	highlightBlock(position: { x: number; y: number; z: number } | null): void {
+		this.highlightingEntity = false;
+		const schematic = this.displayedSchematic;
+		if (!position || !schematic) return this.highlightBox(null);
+		const { x, y, z } = position;
+		const offset = new THREE.Vector3(x, y, z);
+		if (this.slice && !this.localBounds(this.slice, true)?.containsPoint(offset))
+			return this.highlightBox(null);
+		const wrapper: SchematicWrapper = schematic.schematicWrapper;
+		const blocks = regionResolver(wrapper);
+		const state = blocks ? blocks.readState(x, y, z) : wrapper.get_block_string(x, y, z);
+		this.highlightBox(
+			this.shapes
+				.box(state ?? "")
+				.clone()
+				.translate(offset)
+		);
+	}
+
+	private highlightBox(shape: THREE.Box3 | null): void {
 		const renderer = this.renderer as any;
 		const schematic = this.displayedSchematic;
-		if (!renderer) return;
+		if (!renderer || (!shape && !this.highlight)) return;
 		if (!this.highlight) {
 			const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004));
 			this.highlight = new THREE.LineSegments(
@@ -1255,29 +1331,14 @@ export class SchematicViewer {
 			this.highlight.matrixAutoUpdate = false;
 			renderer.sceneManager.scene.add(this.highlight);
 		}
-		if (position && this.slice) {
-			const { x, y, z } = position;
-			const bounds = this.localBounds(this.slice, true);
-			if (!bounds?.containsPoint(new THREE.Vector3(x, y, z))) position = null;
-		}
-		this.highlight.visible = !!position && !!schematic;
-		if (position && schematic) {
+		this.highlight.visible = !!shape && !!schematic;
+		if (shape && schematic) {
 			schematic.group.updateWorldMatrix(true, false);
 			this.highlight.parent?.updateWorldMatrix(true, false);
-			// outline the block's visible shape, not its whole cell
-			const wrapper: SchematicWrapper = schematic.schematicWrapper;
-			const blocks = regionResolver(wrapper);
-			const { x, y, z } = position;
-			const state = blocks ? blocks.readState(x, y, z) : wrapper.get_block_string(x, y, z);
-			const shape = this.shapes.box(state ?? "");
 			const size = shape.getSize(new THREE.Vector3()).max(new THREE.Vector3(0.02, 0.02, 0.02));
 			const center = shape.getCenter(new THREE.Vector3());
 			this.highlight.matrix
-				.compose(
-					center.add(new THREE.Vector3(position.x, position.y, position.z)),
-					new THREE.Quaternion(),
-					size
-				)
+				.compose(center, new THREE.Quaternion(), size)
 				.premultiply(schematic.group.matrixWorld);
 			if (this.highlight.parent)
 				this.highlight.matrix.premultiply(this.highlight.parent.matrixWorld.clone().invert());

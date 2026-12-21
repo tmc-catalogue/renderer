@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { EntityHitboxes } from "./EntityHitboxes";
+import { EntityPicking } from "./EntityPicking";
 import { hasEntityModel, loadEntityModel, loadEntityModelData } from "../cubane/EntityRenderer";
 import { getBlockDisplay } from "../viewer/MaterialItems";
 import {
@@ -103,6 +104,7 @@ function flip(root: THREE.Group, height: number | null) {
 // releases them with its terrain. Pack textures remain owned by AssetLoader.
 export class SchematicEntities {
 	hitboxes?: EntityHitboxes;
+	readonly picking = new EntityPicking();
 	private models = new Map<string, THREE.Object3D>();
 	private sprites = new Map<string, THREE.Mesh>();
 	private paintings = new Map<string, THREE.Mesh>();
@@ -587,6 +589,7 @@ export class SchematicEntities {
 		const root = new THREE.Group();
 		root.name = "entity:" + id;
 		root.userData.entityId = "minecraft:" + id;
+		this.picking.register(root, data);
 		const [yaw, pitch] = vector(data.Rotation, 2) ? data.Rotation : [0, 0];
 		root.rotation.set(radians(pitch), -radians(yaw), 0, "YXZ");
 		await this.visual(root, id, data);
@@ -641,6 +644,7 @@ export class SchematicEntities {
 				root.position.copy(position).addScalar(-0.5);
 				hitboxes.add(root, id, data);
 				if (!root.children.length) continue;
+				this.picking.place(root);
 				result.push(root);
 			} catch (error) {
 				console.warn("Failed to render entity", id, error);

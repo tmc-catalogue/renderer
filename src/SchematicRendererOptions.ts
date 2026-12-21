@@ -276,6 +276,8 @@ export interface SchematicRendererOptions {
 	 * @default true
 	 */
 	instanceEntities?: boolean;
+	/** Show saved entities and their hitboxes. Defaults to true. */
+	showEntities?: boolean;
 	/** Draw white outlines around entity hitboxes. Defaults to false. */
 	showEntityHitboxes?: boolean;
 	/**
@@ -384,6 +386,7 @@ export const DEFAULT_OPTIONS: SchematicRendererOptions = {
 	chunkSideLength: 16, // Default chunk side length in blocks
 	meshBuildingMode: "batched", // Default mesh building mode
 	instanceEntities: true,
+	showEntities: true,
 	showEntityHitboxes: false,
 	showCameraPathVisualization: false,
 	enableAutoOrbit: false,

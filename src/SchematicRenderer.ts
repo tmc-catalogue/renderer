@@ -1572,6 +1572,16 @@ export class SchematicRenderer {
 		this.sceneManager.showAxes = visible;
 	}
 
+	/** Set entity visibility for loaded schematics, layer views and subsequent loads. */
+	public setEntitiesVisible(visible: boolean): void {
+		this.options.showEntities = visible;
+		for (const schematic of this.schematicManager?.getAllSchematics() ?? [])
+			schematic.setEntitiesVisible(visible);
+		this.sidebar?.panels.renderSettings?.syncEntities(visible);
+		this.eventEmitter.emit("entitiesVisibilityChanged", visible);
+		this.invalidate();
+	}
+
 	/** Set hitbox visibility for loaded schematics, layer views and subsequent loads. */
 	public setEntityHitboxesVisible(visible: boolean): void {
 		this.options.showEntityHitboxes = visible;
