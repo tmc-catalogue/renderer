@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { carryAtlasSampling, hasCappedAtlasSampling } from "./cubane/AtlasSampling";
 
 /**
  * Global material registry to ensure materials are shared across all chunks
@@ -39,6 +40,7 @@ export class MaterialRegistry {
 
 		// Clone the material to ensure we don't modify the original
 		const sharedMaterial = sourceMaterial.clone();
+		carryAtlasSampling(sourceMaterial, sharedMaterial);
 		sharedMaterial.userData.registryShared = true;
 		sharedMaterial.name = `shared_${sourceMaterial.name || "material"}_${key.substring(0, 8)}`;
 
@@ -69,6 +71,7 @@ export class MaterialRegistry {
 			`side:${material.side}`,
 			`water:${!!material.userData.isWater}`,
 			`lava:${!!material.userData.isLava}`,
+			`atlasCap:${hasCappedAtlasSampling(material)}`,
 		];
 
 		// Add common material properties to the key

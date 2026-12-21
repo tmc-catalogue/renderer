@@ -3,7 +3,8 @@ import JSZip from "jszip";
 import { AnimatedTextureManager } from "./AnimatedTextureManager";
 import { TintManager } from "./TintManager";
 import { BlockModel, BlockStateDefinition } from "./types";
-import { AtlasBuilder } from "./AtlasBuilder";
+import { AtlasBuilder, extrudeTileGutters } from "./AtlasBuilder";
+import { ATLAS_ALIGN, ATLAS_PADDING, useCappedAtlasSampling } from "./AtlasSampling";
 import type { RemotePackAssets } from "./RemotePackAssets";
 import { ResourcePackManager } from "./ResourcePackManager";
 import { createFluidFrameTexture, tintWaterPixels, WATER_OPACITY } from "../meshing/WaterTextures";
@@ -66,7 +67,7 @@ export class AssetLoader {
 	// layout rules, liquid frame harvests) — the pack hash alone can't see code
 	// generations, so stale atlases served across upgrades (the "yellow water"
 	// class of bug: new code sampling an old-layout cache)
-	private static readonly ATLAS_FORMAT_VERSION = 5;
+	private static readonly ATLAS_FORMAT_VERSION = 6;
 	private resourcePackHash: string = "";
 	private cacheEnabled: boolean = true;
 
@@ -1194,6 +1195,7 @@ export class AssetLoader {
 		if (usingAtlas && atlasUVData) {
 			material.userData.atlasUV = atlasUVData;
 			material.userData.useAtlas = true;
+			useCappedAtlasSampling(material);
 			material.userData.texturePath = finalTexturePath;
 		} else {
 			material.userData.useAtlas = false;
@@ -1262,8 +1264,12 @@ export class AssetLoader {
 		// details, leaves) erode under plain box filtering — averaged alpha drops below
 		// the 0.5 discard (see-through at oblique angles) and RGB is dragged to black by
 		// transparent (0,0,0,0) texels. Downsample manually per tile with ALPHA-WEIGHTED
-		// RGB (no black bleed) and MAX alpha (coverage never erodes). Only levels 1-4
-		// matter — the record shader clamps sampling at LOD 4 (16px tile → 1px).
+		// RGB (no black bleed) and MAX alpha (coverage never erodes).
+		//
+		// Tiles sit on a 16px grid with 16px gaps (AtlasBuilder), so each tile stays
+		// whole down to level 4 (16px -> 1px) and keeps a gap of 16 >> level texels.
+		// Sampling stops at ATLAS_MIP_CAP (level 3: 2x2 tiles, 2px gaps); levels 1-4
+		// are still built per tile so the chain stays sensible below it.
 		const src = atlas
 			.getContext("2d", { willReadFrequently: true })!
 			.getImageData(0, 0, atlas.width, atlas.height).data;
@@ -1276,16 +1282,18 @@ export class AssetLoader {
 			c.width = size;
 			c.height = size;
 			const next = new Uint8ClampedArray(size * size * 4);
+			const rects: { x: number; y: number; width: number; height: number }[] = [];
 			for (const t of uvMap.values()) {
 				// tile rect in previous-level pixels
-				let tx0 = Math.round(t.u * curW),
+				const tx0 = Math.round(t.u * curW),
 					ty0 = Math.round(t.v * curW);
-				let tw = Math.max(1, Math.round(t.width * curW)),
+				const tw = Math.max(1, Math.round(t.width * curW)),
 					th = Math.max(1, Math.round(t.height * curW));
-				let dx0 = Math.round(t.u * size),
+				const dx0 = Math.round(t.u * size),
 					dy0 = Math.round(t.v * size);
-				let dw = Math.max(1, Math.round(t.width * size)),
+				const dw = Math.max(1, Math.round(t.width * size)),
 					dh = Math.max(1, Math.round(t.height * size));
+				rects.push({ x: dx0, y: dy0, width: dw, height: dh });
 				for (let dy = 0; dy < dh; dy++) {
 					for (let dx = 0; dx < dw; dx++) {
 						// source 2x2 (clamped inside the tile) — alpha-weighted rgb, max alpha
@@ -1321,37 +1329,16 @@ export class AssetLoader {
 						next[o2 + 3] = a;
 					}
 				}
-				// GUTTER pass (after the body): 1px edge-extruded border. Trilinear min
-				// filtering blends across tile boundaries at level>=1 (tiles packed
-				// adjacent), which painted neighbor-tile stripes onto block edges
-				// ("lines up and down"). Extruding each tile's own edge keeps the
-				// blend intra-tile. Never overwrite another tile's pixels/gutter.
-				for (let dy = -1; dy <= dh; dy++) {
-					for (let dx = -1; dx <= dw; dx++) {
-						if (dx >= 0 && dx < dw && dy >= 0 && dy < dh) continue;
-						const px = dx0 + dx,
-							py = dy0 + dy;
-						if (px < 0 || py < 0 || px >= size || py >= size) continue;
-						const o2 = (py * size + px) * 4;
-						if (next[o2 + 3] !== 0) continue;
-						const ex = Math.max(0, Math.min(dw - 1, dx));
-						const ey = Math.max(0, Math.min(dh - 1, dy));
-						const o = ((dy0 + ey) * size + dx0 + ex) * 4;
-						if (next[o + 3] > 0) {
-							next[o2] = next[o];
-							next[o2 + 1] = next[o + 1];
-							next[o2 + 2] = next[o + 2];
-							next[o2 + 3] = next[o + 3];
-						}
-					}
-				}
 			}
+			// Gutters after every body: each tile's own edge fills half the gap around it,
+			// so filtering at a block edge stays on the block's own colours.
+			extrudeTileGutters(next, size, rects, Math.max(1, (ATLAS_PADDING >> lev) >> 1));
 			c.getContext("2d")!.putImageData(new ImageData(next, size, size), 0, 0);
 			levels.push(c);
 			cur = next;
 			curW = size;
 		}
-		// levels below tiles (shader clamps at 4): cascade whole-canvas for chain completeness
+		// levels below tiles (never sampled, see ATLAS_MIP_CAP): cascade whole-canvas for chain completeness
 		let prev = levels[levels.length - 1];
 		for (let size = W >> 5; size >= 1; size >>= 1) {
 			const c = document.createElement("canvas");
@@ -1473,7 +1460,7 @@ export class AssetLoader {
 
 		// Try to load from cache first if caching is enabled
 		if (this.cacheEnabled && this.resourcePackHash) {
-			const atlasBuilder = new AtlasBuilder(2048, 1);
+			const atlasBuilder = new AtlasBuilder(2048, ATLAS_PADDING, ATLAS_ALIGN, 4096);
 
 			// Try cache with empty texture array first (just to check cache)
 			try {
@@ -1661,7 +1648,7 @@ export class AssetLoader {
 		console.log(`⚡ Loaded ${textures.length} textures in ${loadTime.toFixed(0)}ms`);
 
 		// Build atlas using the AtlasBuilder with caching
-		const atlasBuilder = new AtlasBuilder(2048, 1);
+		const atlasBuilder = new AtlasBuilder(2048, ATLAS_PADDING, ATLAS_ALIGN, 4096);
 		// Keyed by the exact pack stack. Geometry is never persisted, so a stored atlas
 		// always meets meshes built from its own UV map.
 		const cacheKey =

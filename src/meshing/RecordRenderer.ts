@@ -5,6 +5,7 @@
 // block + template-corner on the fly, doing the same f32 add the compute mesher
 // did (oracle-frozen arithmetic order).
 import * as THREE from "three";
+import { ATLAS_MIP_CAP } from "../cubane/AtlasSampling";
 
 export interface RecordTables {
 	// per template triangle row: (c0, c1, c2, _) — ABSOLUTE template vertex ids
@@ -510,7 +511,9 @@ export function makePullMaterial(
 			uUv: { value: null },
 			uAtlas: { value: map },
 			uHasMap: { value: map ? 1 : 0 },
-			uAtlasMipCap: { value: material?.userData.useAtlas || (!material && map) ? 4 : -1 },
+			uAtlasMipCap: {
+				value: material?.userData.useAtlas || (!material && map) ? ATLAS_MIP_CAP : -1,
+			},
 			uMapMatrix: { value: new THREE.Matrix3() },
 			uEmissiveMap: { value: emissiveMap },
 			uHasEmissiveMap: { value: emissiveMap ? (emissiveMap === map ? 2 : 1) : 0 },
