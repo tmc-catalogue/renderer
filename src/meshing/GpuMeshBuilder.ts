@@ -1061,132 +1061,186 @@ export class GpuMeshBuilder {
 			desc,
 			desc2,
 		} = this.buildTemplateBuffers(palette);
+		// Keep 16-layer slabs for frustum culling and front-to-back sorting.
+		const SLAB = 16;
+		const wx = Math.ceil(sx / 4);
+		const wz = Math.ceil(sz / 4);
+		const { maxBufferSize, maxStorageBufferBindingSize, maxComputeWorkgroupsPerDimension } =
+			device.limits;
+		if (Math.max(wx, Math.ceil(Math.min(sy, SLAB) / 4), wz) > maxComputeWorkgroupsPerDimension) {
+			throw new Error("[GpuMeshBuilder] Record dispatch exceeds device workgroup limit");
+		}
+		// A rejected command buffer can leave an otherwise mappable staging buffer
+		// unchanged. Check the submission before consuming its data. Pop both scopes
+		// synchronously so other builds on this device never run inside them.
+		const checked = async <T>(issue: () => T) => {
+			device.pushErrorScope("out-of-memory");
+			device.pushErrorScope("validation");
+			let result: T | Promise<never>;
+			try {
+				result = issue();
+			} catch (error) {
+				result = Promise.reject(error);
+			}
+			const [value, validation, oom] = await Promise.all([
+				result,
+				device.popErrorScope(),
+				device.popErrorScope(),
+			]);
+			const error = validation ?? oom;
+			if (error) throw new Error(`[GpuMeshBuilder] WebGPU record build failed: ${error.message}`);
+			return value;
+		};
+
+		// Track allocations before upload so a failed write, dispatch, or map also releases
+		// partially initialized inputs and any outstanding slab or category buffers.
+		const buffers = new Set<GPUBuffer>();
+		const allocate = (size: number, usage: GPUBufferUsageFlags) => {
+			if (
+				size > maxBufferSize ||
+				(usage & GPUBufferUsage.STORAGE && size > maxStorageBufferBindingSize)
+			) {
+				throw new Error(`[GpuMeshBuilder] Record buffer (${size} bytes) exceeds device limits`);
+			}
+			const buffer = device.createBuffer({ size, usage });
+			buffers.add(buffer);
+			return buffer;
+		};
+		const release = (buffer: GPUBuffer) => {
+			buffer.destroy();
+			buffers.delete(buffer);
+		};
 		const mk = (arr: ArrayBufferView, usage: number) => {
-			const b = device.createBuffer({
-				size: (arr.byteLength + 3) & ~3,
-				usage: usage | GPUBufferUsage.COPY_DST,
-			});
-			device.queue.writeBuffer(b, 0, arr.buffer, arr.byteOffset, arr.byteLength);
+			// Fluid-only palettes have no triangle data but still need valid storage bindings.
+			const b = allocate(Math.max(4, arr.byteLength), usage | GPUBufferUsage.COPY_DST);
+			if (arr.byteLength)
+				device.queue.writeBuffer(b, 0, arr.buffer, arr.byteOffset, arr.byteLength);
 			return b;
 		};
-		const bufs = {
-			grid: mk(grid, GPUBufferUsage.STORAGE),
-			desc: mk(new Uint32Array(desc), GPUBufferUsage.STORAGE),
-			desc2: mk(new Uint32Array(desc2), GPUBufferUsage.STORAGE),
-			tc: mk(new Uint32Array(tplCull), GPUBufferUsage.STORAGE),
-			tm: mk(new Uint32Array(tplTriMat), GPUBufferUsage.STORAGE),
-			co: mk(new Uint32Array(2 * nSlots), GPUBufferUsage.STORAGE),
-		};
-		const dims = mk(
-			new Uint32Array([sx, sy, sz, 0, nSlots, 0, 0, 0]),
-			GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-		);
+		const readUsage = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
 		const cntBytes = Math.max(64, nSlots * 2) * 4;
-		const counters = device.createBuffer({
-			size: cntBytes,
-			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-		});
-		const countersRead = device.createBuffer({
-			size: cntBytes,
-			usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-		});
-		const readCounters = async () => {
-			const e = device.createCommandEncoder();
-			e.copyBufferToBuffer(counters, 0, countersRead, 0, cntBytes);
-			device.queue.submit([e.finish()]);
-			await countersRead.mapAsync(GPUMapMode.READ);
-			const c = new Uint32Array(countersRead.getMappedRange().slice(0));
-			countersRead.unmap();
-			return c;
+		const upload = () => {
+			const bufs = {
+				grid: mk(grid, GPUBufferUsage.STORAGE),
+				desc: mk(new Uint32Array(desc), GPUBufferUsage.STORAGE),
+				desc2: mk(new Uint32Array(desc2), GPUBufferUsage.STORAGE),
+				tc: mk(new Uint32Array(tplCull), GPUBufferUsage.STORAGE),
+				tm: mk(new Uint32Array(tplTriMat), GPUBufferUsage.STORAGE),
+				co: mk(new Uint32Array(2 * nSlots), GPUBufferUsage.STORAGE),
+			};
+			const dims = mk(
+				new Uint32Array([sx, sy, sz, 0, nSlots, 0, 0, 0]),
+				GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+			);
+			const counters = allocate(
+				cntBytes,
+				GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+			);
+			const countersRead = allocate(cntBytes, readUsage);
+			const outRecDummy = allocate(16, GPUBufferUsage.STORAGE);
+			return { bufs, dims, counters, countersRead, outRecDummy };
 		};
-		const outRecDummy = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE });
-		const mkBind = (outRec: GPUBuffer) =>
-			device.createBindGroup({
-				layout: pipeline.getBindGroupLayout(0),
-				entries: [
-					{ binding: 0, resource: { buffer: bufs.grid } },
-					{ binding: 1, resource: { buffer: dims } },
-					{ binding: 2, resource: { buffer: bufs.desc } },
-					{ binding: 3, resource: { buffer: bufs.desc2 } },
-					{ binding: 4, resource: { buffer: bufs.tc } },
-					{ binding: 5, resource: { buffer: counters } },
-					{ binding: 6, resource: { buffer: bufs.co } },
-					{ binding: 7, resource: { buffer: bufs.tm } },
-					{ binding: 8, resource: { buffer: outRec } },
-				],
-			});
-		const wx = Math.ceil(sx / 4),
-			wz = Math.ceil(sz / 4);
-		const dispatchSlab = async (mode: number, outRec: GPUBuffer, y0: number, h: number) => {
-			device.queue.writeBuffer(dims, 0, new Uint32Array([sx, sy, sz, mode, nSlots, y0, h, 0]));
-			const enc = device.createCommandEncoder();
-			const pass = enc.beginComputePass();
-			pass.setPipeline(pipeline);
-			pass.setBindGroup(0, mkBind(outRec));
-			pass.dispatchWorkgroups(wx, Math.ceil(h / 4), wz);
-			pass.end();
-			device.queue.submit([enc.finish()]);
-			await device.queue.onSubmittedWorkDone();
-		};
-		const zeroCounters = () => device.queue.writeBuffer(counters, 0, new Uint32Array(nSlots * 2));
-
 		try {
-			// SPATIAL CHUNKING (Opus perf round 2): emit per Y-slab (16 layers) so each
-			// record chunk has a real bounding volume — frustum culling becomes possible
-			// and three's opaque sort gives front-to-back (early-Z recovery). Records are
-			// tiny, so per-slab count+emit passes are cheap.
-			const SLAB = 16;
-			const { buildRecordTables, makeRecordMeshes, splitRecordMaterialRuns } =
-				await import("./RecordRenderer");
+			const [{ bufs, dims, counters, countersRead, outRecDummy }, renderer] = await Promise.all([
+				checked(upload),
+				import("./RecordRenderer"),
+			]);
+			const { buildRecordTables, makeRecordMeshes, splitRecordMaterialRuns } = renderer;
+			const read = async (encode: (enc: GPUCommandEncoder) => GPUBuffer) => {
+				const staging = await checked(() => {
+					const enc = device.createCommandEncoder();
+					const target = encode(enc);
+					device.queue.submit([enc.finish()]);
+					// Mapping waits for the copy and its compute pass without a queue-wide fence.
+					return target.mapAsync(GPUMapMode.READ).then(() => target);
+				});
+				try {
+					return new Uint32Array(staging.getMappedRange().slice(0));
+				} finally {
+					staging.unmap();
+					if (staging !== countersRead) release(staging);
+				}
+			};
+			const mkBind = (outRec: GPUBuffer) =>
+				device.createBindGroup({
+					layout: pipeline.getBindGroupLayout(0),
+					entries: [
+						{ binding: 0, resource: { buffer: bufs.grid } },
+						{ binding: 1, resource: { buffer: dims } },
+						{ binding: 2, resource: { buffer: bufs.desc } },
+						{ binding: 3, resource: { buffer: bufs.desc2 } },
+						{ binding: 4, resource: { buffer: bufs.tc } },
+						{ binding: 5, resource: { buffer: counters } },
+						{ binding: 6, resource: { buffer: bufs.co } },
+						{ binding: 7, resource: { buffer: bufs.tm } },
+						{ binding: 8, resource: { buffer: outRec } },
+					],
+				});
+			const encodeSlab = (
+				enc: GPUCommandEncoder,
+				mode: 2 | 3,
+				outRec: GPUBuffer,
+				y0: number,
+				h: number
+			) => {
+				device.queue.writeBuffer(dims, 0, new Uint32Array([sx, sy, sz, mode, nSlots, y0, h, 0]));
+				enc.clearBuffer(counters);
+				const pass = enc.beginComputePass();
+				pass.setPipeline(pipeline);
+				pass.setBindGroup(0, mkBind(outRec));
+				pass.dispatchWorkgroups(wx, Math.ceil(h / 4), wz);
+				pass.end();
+			};
 			const perCategory: RecordMaterialRun[] = [];
 			for (let y0 = 0; y0 < sy; y0 += SLAB) {
 				const h = Math.min(SLAB, sy - y0);
-				zeroCounters();
-				await dispatchSlab(2, outRecDummy, y0, h);
-				const counts = await readCounters();
-				const segR: number[] = [];
+				const counts = await read((enc) => {
+					encodeSlab(enc, 2, outRecDummy, y0, h);
+					enc.copyBufferToBuffer(counters, 0, countersRead, 0, cntBytes);
+					return countersRead;
+				});
+				// Both modes run the same culling and atomicAdd. Mode 3 only adds the
+				// record store, so these counts are also the exact material run lengths.
+				const offsets = new Uint32Array(nSlots * 2);
 				let accR = 0;
 				for (let s = 0; s < nSlots; s++) {
-					segR.push(accR);
+					offsets[nSlots + s] = accR;
 					accR += counts[s * 2 + 1];
 				}
 				if (accR === 0) continue;
-				device.queue.writeBuffer(
-					bufs.co,
-					0,
-					new Uint32Array([...new Array(nSlots).fill(0), ...segR])
-				);
-				zeroCounters();
-				const outRec = device.createBuffer({
-					size: accR * 8,
-					usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-				});
-				await dispatchSlab(3, outRec, y0, h);
-				const cnt = await readCounters();
+				// Submit emission with the first nonempty copy. Stage one category at
+				// a time to bound readback memory by the largest category in the slab.
+				let outRec: GPUBuffer | undefined;
 				for (let c = 0; c < catNames.length; c++) {
-					let nTris = 0;
-					for (let s = 0; s < catMatCount[c]; s++) nTris += cnt[(slotBase[c] + s) * 2 + 1];
-					if (nTris === 0) continue;
-					const tmp = device.createBuffer({
-						size: nTris * 8,
-						usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+					const start = offsets[nSlots + slotBase[c]];
+					const end = c + 1 < catNames.length ? offsets[nSlots + slotBase[c + 1]] : accR;
+					if (start === end) continue;
+					const rec = await read((enc) => {
+						if (!outRec) {
+							outRec = allocate(accR * 8, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
+							device.queue.writeBuffer(bufs.co, 0, offsets);
+							encodeSlab(enc, 3, outRec, y0, h);
+						}
+						const tmp = allocate((end - start) * 8, readUsage);
+						enc.copyBufferToBuffer(outRec, start * 8, tmp, 0, tmp.size);
+						return tmp;
 					});
-					const e = device.createCommandEncoder();
-					e.copyBufferToBuffer(outRec, segR[slotBase[c]] * 8, tmp, 0, nTris * 8);
-					device.queue.submit([e.finish()]);
-					await tmp.mapAsync(GPUMapMode.READ);
-					const rec = new Uint32Array(tmp.getMappedRange().slice(0));
-					tmp.unmap();
-					tmp.destroy();
-					const counts = Array.from(
+					const runCounts = Array.from(
 						{ length: catMatCount[c] },
-						(_, s) => cnt[(slotBase[c] + s) * 2 + 1]
+						(_, s) => counts[(slotBase[c] + s) * 2 + 1]
 					);
 					perCategory.push(
-						...splitRecordMaterialRuns(rec, counts, materialLookup(catNames[c]), catNames[c], y0, h)
+						...splitRecordMaterialRuns(
+							rec,
+							runCounts,
+							materialLookup(catNames[c]),
+							catNames[c],
+							y0,
+							h
+						)
 					);
 				}
-				outRec.destroy();
+				if (outRec) release(outRec);
 			}
 			const tables = buildRecordTables(
 				tplPos,
@@ -1214,18 +1268,7 @@ export class GpuMeshBuilder {
 			);
 			return { meshes, stream };
 		} finally {
-			[
-				outRecDummy,
-				bufs.grid,
-				bufs.desc,
-				bufs.desc2,
-				bufs.tc,
-				bufs.tm,
-				bufs.co,
-				dims,
-				counters,
-				countersRead,
-			].forEach((b) => b.destroy());
+			for (const buffer of buffers) buffer.destroy();
 		}
 	}
 }
