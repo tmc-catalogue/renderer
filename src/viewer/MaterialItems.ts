@@ -16,7 +16,7 @@ export interface MaterialItemCount extends MinecraftDisplay {
 	packing: string;
 }
 
-/** A setup requirement associated with blocks in the schematic. */
+/** A setup requirement associated with blocks or entities in the schematic. */
 export interface MaterialNote extends MinecraftDisplay {
 	id: string;
 	count: number;
@@ -175,4 +175,8 @@ export function listBlocks(): readonly { id: string; name: string }[] {
 /** True when the bundled metadata lists the block id. */
 export function isKnownBlock(id: string): boolean {
 	return id.startsWith("minecraft:") && lookup(blocks, minecraftKey(id)) !== undefined;
+}
+
+export function isKnownItem(id: string): boolean {
+	return id.startsWith("minecraft:") && lookup(itemsByKey, minecraftKey(id)) !== undefined;
 }

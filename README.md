@@ -50,6 +50,8 @@ if (hit?.kind === "entity") viewer.highlightEntity(hit);
 else viewer.highlightBlock(hit?.position ?? null);
 ```
 
+Use `viewer.getMaterialList()` for the full build, including hidden entities and layers. Its `items` include placeable entities such as item frames, and its `notes` include counts for mobs and other setup requirements. For block replacement, use `viewer.getMaterials()` and `viewer.pickBlock()`.
+
 ## Credits
 
 - [Schem-at](https://github.com/Schem-at/schematic-renderer): Original renderer.

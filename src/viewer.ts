@@ -898,7 +898,10 @@ export class SchematicViewer {
 			cached.revision === revision
 		)
 			return cached.counts;
-		const counts = countSchematicMaterials(new SchematicBlocks(wrapper));
+		const counts = countSchematicMaterials(
+			new SchematicBlocks(wrapper),
+			() => wrapper.get_entities?.() ?? []
+		);
 		this.materialCache = { schematic, wrapper, revision, counts };
 		return counts;
 	}
@@ -908,7 +911,7 @@ export class SchematicViewer {
 		return this.readMaterialCounts()?.blocks ?? [];
 	}
 
-	/** Inventory items represented by the placed blocks, grouped by item ID. */
+	/** Inventory items represented by placed blocks and entities, grouped by item ID. */
 	getMaterialItems(): MaterialItemCount[] {
 		return this.getMaterialList().items;
 	}

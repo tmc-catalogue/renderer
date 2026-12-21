@@ -238,6 +238,40 @@ describe("SchematicViewer entity inspection", () => {
 		source.hiddenCells.add("0,0,1");
 		expect(viewer.pick(50, 50)).toMatchObject({ kind: "entity", id: "minecraft:experience_orb" });
 	});
+
+	it("counts frames and passengers once in the full source, including when hidden or rebuilt", async () => {
+		const schematic = stairsBuild();
+		schematic.set_block_in_region("detail", 6, 0, 0, "minecraft:diamond_block");
+		for (const y of [0, 1])
+			schematic.addEntityFromSnbt(`{id:"minecraft:item_frame",Pos:[0.5d,${y}.5d,0.5d],Facing:3b}`);
+		schematic.addEntityFromSnbt(
+			'{id:"minecraft:glow_item_frame",Pos:[2.5d,1.5d,0.5d],Passengers:[{id:"minecraft:vindicator",Invisible:1b}]}'
+		);
+		schematic.addEntityFromSnbt('{id:"minecraft:vindicator",Pos:[1.5d,1.5d,0.5d],Invisible:1b}');
+		const { viewer } = await open(schematic);
+		const verify = () => {
+			const { items, notes } = viewer.getMaterialList();
+			expect(items).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ id: "minecraft:item_frame", count: 2 }),
+					expect.objectContaining({ id: "minecraft:glow_item_frame", count: 1 }),
+				])
+			);
+			expect(notes).toContainEqual(
+				expect.objectContaining({ id: "minecraft:vindicator", count: 2 })
+			);
+			expect(count(viewer, "minecraft:item_frame")).toBe(0);
+			expect(viewer.getInfo()?.blockCount).toBe(7);
+		};
+		verify();
+		viewer.setEntitiesVisible(false);
+		await viewer.setLayerView({ top: 0, single: true });
+		verify();
+		await viewer.replaceBlocks("stone", "dirt");
+		verify();
+		await viewer.undoReplace();
+		verify();
+	});
 });
 
 describe("SchematicViewer.setEntityHitboxesVisible", () => {
@@ -446,6 +480,34 @@ describe("SchematicViewer.replaceBlocks", () => {
 });
 
 describe("SchematicViewer material list", () => {
+	it("matches legacy boat wood to inventory items and keeps unsupported vehicles in notes", async () => {
+		const schematic = wrapper();
+		schematic.set_block(0, 0, 0, "minecraft:stone");
+		const { viewer } = await open(schematic);
+		vi.spyOn(schematic, "get_entities").mockReturnValue([
+			{ id: "minecraft:spawner_minecart" },
+			{ id: "minecraft:chest_boat" },
+			{ id: "minecraft:chest_boat", nbt: { Type: { String: "spruce" } } },
+			{
+				id: "boat",
+				nbt: { Type: "bamboo", Passengers: [{ id: "boat", Type: "minecraft:dark_oak" }] },
+			},
+			{ id: "minecraft:dark_oak_boat" },
+			{ id: "minecraft:chest_minecart" },
+		]);
+		const { items, notes } = viewer.getMaterialList();
+		expect(items.filter(({ id }) => /(?:boat|minecart|raft)$/.test(id))).toMatchObject([
+			{ id: "minecraft:dark_oak_boat", count: 2 },
+			{ id: "minecraft:bamboo_raft", count: 1 },
+			{ id: "minecraft:chest_minecart", count: 1 },
+			{ id: "minecraft:spruce_chest_boat", count: 1 },
+		]);
+		expect(notes).toMatchObject([
+			{ id: "minecraft:chest_boat", count: 1 },
+			{ id: "minecraft:spawner_minecart", count: 1 },
+		]);
+	});
+
 	it("counts using palette states, bookshelf contents and the full source after edits", async () => {
 		const schematic = wrapper();
 		const states = [
