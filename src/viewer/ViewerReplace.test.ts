@@ -395,3 +395,78 @@ describe("SchematicViewer.replaceBlocks", () => {
 		expect(viewer.replacements).toHaveLength(2);
 	});
 });
+
+describe("SchematicViewer material list", () => {
+	it("counts using palette states, bookshelf contents and the full source after edits", async () => {
+		const schematic = wrapper();
+		const states = [
+			[0, 0, "minecraft:oak_door[half=lower]"],
+			[0, 1, "minecraft:oak_door[half=upper]"],
+			[1, 1, "minecraft:oak_door[half=upper]"],
+			[2, 0, "minecraft:oak_door[half=lower]"],
+			[3, 0, "minecraft:stone_slab[type=double]"],
+			[4, 0, "minecraft:water[level=0]"],
+			[5, 0, "minecraft:water[level=8]"],
+			[6, 0, "minecraft:bubble_column[drag=true]"],
+			[7, 0, "minecraft:chiseled_bookshelf"],
+			[8, 0, "minecraft:red_bed[part=foot]"],
+			[9, 0, "minecraft:cyan_bed[part=foot,facing=east]"],
+			[10, 0, "minecraft:cyan_bed[part=head,facing=east]"],
+		] as const;
+		for (const [x, y, state] of states) schematic.set_block_from_string(x, y, 0, state);
+		schematic.set_block_from_string(8, 0, -1, "minecraft:red_bed[part=head]");
+		schematic.setBlockEntity(
+			7,
+			0,
+			0,
+			"minecraft:chiseled_bookshelf",
+			'{Items:[{Slot:0b,id:"minecraft:book",count:1},{Slot:1b,id:"minecraft:written_book",Count:1b}]}'
+		);
+
+		const { viewer } = await open(schematic);
+		const list = viewer.getMaterialList();
+		expect(list.items).toMatchObject([
+			{ id: "minecraft:oak_door", count: 2 },
+			{ id: "minecraft:stone_slab", count: 2 },
+			{ id: "minecraft:water", count: 2 },
+			{ id: "minecraft:book", count: 1 },
+			{ id: "minecraft:chiseled_bookshelf", count: 1 },
+			{ id: "minecraft:cyan_bed", count: 1 },
+			{ id: "minecraft:red_bed", count: 1 },
+			{ id: "minecraft:written_book", count: 1 },
+		]);
+		expect(list.notes).toMatchObject([{ id: "minecraft:oak_door", count: 2 }]);
+		expect(viewer.getMaterialItems()).toEqual(list.items);
+		list.items[0].count = 123;
+		list.notes[0].count = 123;
+		const fresh = viewer.getMaterialList();
+		expect(fresh.items[0].count).toBe(2);
+		expect(fresh.notes[0].count).toBe(2);
+		expect(viewer.getInfo()?.blockCount).toBe(13);
+		expect(count(viewer, "minecraft:oak_door")).toBe(4);
+		expect(count(viewer, "minecraft:stone_slab")).toBe(1);
+		expect(count(viewer, "minecraft:bubble_column")).toBe(1);
+
+		await viewer.setLayerView({ top: 0, single: true });
+		expect(viewer.getMaterialList()).toEqual(fresh);
+		await viewer.replaceBlocks("chiseled_bookshelf", "stone");
+		expect(viewer.getMaterialItems()).toEqual(
+			expect.arrayContaining([expect.objectContaining({ id: "minecraft:stone", count: 1 })])
+		);
+		expect(viewer.getMaterialItems().some(({ id }) => id === "minecraft:book")).toBe(false);
+	});
+	it("refreshes cached counts when the source changes at the same revision", async () => {
+		const first = wrapper();
+		first.set_block(0, 0, 0, "minecraft:stone");
+		const second = wrapper();
+		second.set_block(0, 0, 0, "minecraft:dirt");
+		const { viewer, source } = await open(first);
+		const other = await open(second);
+		expect(other.source.schematicRevision).toBe(source.schematicRevision);
+		expect(viewer.getMaterialItems()).toMatchObject([{ id: "minecraft:stone", count: 1 }]);
+
+		Object.assign(viewer, { source: other.source });
+		expect(viewer.getMaterials()).toEqual([{ id: "minecraft:dirt", count: 1 }]);
+		expect(viewer.getMaterialItems()).toMatchObject([{ id: "minecraft:dirt", count: 1 }]);
+	});
+});

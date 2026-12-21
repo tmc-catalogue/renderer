@@ -9,6 +9,7 @@
 //	viewer.dispose();
 import * as THREE from "three";
 import { SchematicRenderer } from "./SchematicRenderer";
+import type { SchematicObject } from "./managers/SchematicObject";
 import { SchematicBlocks, fluidPaletteStates, type BlockBounds } from "./meshing/SchematicBlocks";
 import { BlockShapes, isPickable } from "./viewer/BlockShapes";
 import type { SchematicWrapper } from "./nucleationExports";
@@ -19,7 +20,8 @@ import {
 	ViewController,
 	type ViewMode,
 } from "./viewer/ViewController";
-import { countMaterialItems, isKnownBlock, type MaterialItemCount } from "./viewer/MaterialItems";
+import { isKnownBlock, type MaterialItemCount, type MaterialList } from "./viewer/MaterialItems";
+import { countSchematicMaterials } from "./viewer/SchematicMaterials";
 import {
 	blockStatePropertyKeys,
 	formatBlockState,
@@ -187,8 +189,12 @@ export class SchematicViewer {
 	private grid: FloorGrid | null = null;
 	private view: ViewController | null = null;
 	private navCube: NavCube | null = null;
-	private materialCache: MaterialCount[] | null = null;
-	private materialCacheRevision?: number;
+	private materialCache: {
+		schematic: SchematicObject;
+		wrapper: SchematicWrapper;
+		revision: number;
+		counts: ReturnType<typeof countSchematicMaterials>;
+	} | null = null;
 	private flySpeedListeners = new Set<(speed: number) => void>();
 	private highlight: THREE.LineSegments | null = null;
 	private blockShapes?: BlockShapes;
@@ -856,36 +862,41 @@ export class SchematicViewer {
 		source.on("schematicChanged", this.refreshLayerListener);
 	}
 
+	private readMaterialCounts() {
+		const schematic = this.schematic;
+		const wrapper = schematic?.schematicWrapper;
+		if (!wrapper) return;
+		const revision = schematic.schematicRevision;
+		const cached = this.materialCache;
+		if (
+			cached &&
+			cached.schematic === schematic &&
+			cached.wrapper === wrapper &&
+			cached.revision === revision
+		)
+			return cached.counts;
+		const counts = countSchematicMaterials(new SchematicBlocks(wrapper));
+		this.materialCache = { schematic, wrapper, revision, counts };
+		return counts;
+	}
+
 	/** Block counts of the loaded schematic, most common first (air excluded). */
 	getMaterials(): MaterialCount[] {
-		const schematic = this.schematic;
-		if (this.materialCache && this.materialCacheRevision === schematic?.schematicRevision)
-			return this.materialCache;
-		const wrapper = schematic?.schematicWrapper;
-		if (!wrapper) return [];
-		// blocks() allocates an object per block (minutes on a 1M-block build)
-		const source = new SchematicBlocks(wrapper);
-		const perIndex = new Uint32Array(source.palette.length);
-		source.forEachBlock((_x, _y, _z, index) => {
-			perIndex[index]++;
-		});
-		const counts = new Map<string, number>();
-		for (let index = 0; index < perIndex.length; index++) {
-			const count = perIndex[index];
-			const id = source.palette[index]?.name ?? source.palette[index]?.Name;
-			if (!count || !id || isAir(id)) continue;
-			counts.set(id, (counts.get(id) ?? 0) + count);
-		}
-		this.materialCache = [...counts]
-			.map(([id, count]) => ({ id, count }))
-			.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
-		this.materialCacheRevision = schematic.schematicRevision;
-		return this.materialCache;
+		return this.readMaterialCounts()?.blocks ?? [];
 	}
 
 	/** Inventory items represented by the placed blocks, grouped by item ID. */
 	getMaterialItems(): MaterialItemCount[] {
-		return countMaterialItems(this.getMaterials());
+		return this.getMaterialList().items;
+	}
+
+	/** Inventory items and setup requirements for the loaded schematic. */
+	getMaterialList(): MaterialList {
+		const list = this.readMaterialCounts()?.getMaterialList();
+		return {
+			items: list?.items.map((item) => ({ ...item })) ?? [],
+			notes: list?.notes.map((note) => ({ ...note })) ?? [],
+		};
 	}
 
 	/**
@@ -1311,6 +1322,7 @@ export class SchematicViewer {
 	}
 
 	dispose(): void {
+		this.materialCache = null;
 		this.layerGen++;
 		this.observeLayerSource(null);
 		this.pickedEntities = undefined;

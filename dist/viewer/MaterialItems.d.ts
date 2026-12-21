@@ -11,11 +11,24 @@ export interface MaterialItemCount extends MinecraftDisplay {
     /** Compact inventory breakdown, e.g. "1 sh + 20 st + 41". */
     packing: string;
 }
-export declare function getBlockDisplay(id: string): MinecraftDisplay;
-export declare function countMaterialItems(blockCounts: readonly {
+/** A setup requirement associated with blocks in the schematic. */
+export interface MaterialNote extends MinecraftDisplay {
     id: string;
     count: number;
-}[]): MaterialItemCount[];
+    message: string;
+}
+export interface MaterialList {
+    items: MaterialItemCount[];
+    notes: MaterialNote[];
+}
+interface MaterialBlockCount {
+    id: string;
+    count: number;
+    properties?: Readonly<Record<string, string>>;
+}
+export declare function getBlockDisplay(id: string): MinecraftDisplay;
+export declare function countMaterialItems(blockCounts: readonly MaterialBlockCount[]): MaterialItemCount[];
+export declare function countMaterialList(blockCounts: readonly MaterialBlockCount[], extraItems?: ReadonlyMap<string, number>, extraNotes?: readonly Pick<MaterialNote, "id" | "count" | "message">[]): MaterialList;
 /** Every block id the bundled Minecraft metadata knows (air variants left out), by display name. */
 export declare function listBlocks(): readonly {
     id: string;
@@ -23,4 +36,5 @@ export declare function listBlocks(): readonly {
 }[];
 /** True when the bundled metadata lists the block id. */
 export declare function isKnownBlock(id: string): boolean;
+export {};
 //# sourceMappingURL=MaterialItems.d.ts.map

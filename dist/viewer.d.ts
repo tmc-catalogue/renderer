@@ -1,6 +1,6 @@
 import { SchematicRenderer } from "./SchematicRenderer";
 import { type ViewMode } from "./viewer/ViewController";
-import { type MaterialItemCount } from "./viewer/MaterialItems";
+import { type MaterialItemCount, type MaterialList } from "./viewer/MaterialItems";
 export type { ViewMode };
 export type ViewerMode = "auto" | "gpu" | "cpu";
 export type ViewerControls = "orbit" | "fps";
@@ -122,7 +122,6 @@ export declare class SchematicViewer {
     private view;
     private navCube;
     private materialCache;
-    private materialCacheRevision?;
     private flySpeedListeners;
     private highlight;
     private blockShapes?;
@@ -217,10 +216,13 @@ export declare class SchematicViewer {
     private queueLayerPass;
     private applyLayers;
     private observeLayerSource;
+    private readMaterialCounts;
     /** Block counts of the loaded schematic, most common first (air excluded). */
     getMaterials(): MaterialCount[];
     /** Inventory items represented by the placed blocks, grouped by item ID. */
     getMaterialItems(): MaterialItemCount[];
+    /** Inventory items and setup requirements for the loaded schematic. */
+    getMaterialList(): MaterialList;
     /**
      * Replace blocks in the loaded build, like Schematic Preview's block swap. `from` is a
      * block id or state ("oak_stairs", "minecraft:lever[face=wall]"); a state matches

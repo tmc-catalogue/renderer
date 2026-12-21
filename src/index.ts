@@ -2,7 +2,12 @@ export { SchematicViewer, createSchematicViewer } from "./viewer";
 export { getBlockDisplay, listBlocks } from "./viewer/MaterialItems";
 export { parseBlockState, formatBlockState } from "./viewer/BlockReplace";
 export type { BlockStateParts } from "./viewer/BlockReplace";
-export type { MinecraftDisplay, MaterialItemCount } from "./viewer/MaterialItems";
+export type {
+	MinecraftDisplay,
+	MaterialItemCount,
+	MaterialList,
+	MaterialNote,
+} from "./viewer/MaterialItems";
 export { DEFAULT_FLY_SPEED, DEFAULT_LOOK_SENSITIVITY } from "./viewer/ViewController";
 export type {
 	BlockReplaceOptions,
