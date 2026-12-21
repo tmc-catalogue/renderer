@@ -170,6 +170,12 @@ const MAX_REPLACE_UNDO = 32;
 
 const isAir = (id: string | undefined) => !id || /:(cave_|void_)?air$/.test(id);
 
+// Copying palettes is only necessary for resolving overlaps. Check each time:
+// direct native edits can add a region without advancing the viewer revision.
+function regionResolver(wrapper: SchematicWrapper): SchematicBlocks | undefined {
+	return wrapper.get_region_names?.()?.length === 1 ? undefined : new SchematicBlocks(wrapper);
+}
+
 export class SchematicViewer {
 	private renderer: SchematicRenderer | null = null;
 	private canvas: HTMLCanvasElement | null = null;
@@ -1132,8 +1138,8 @@ export class SchematicViewer {
 			step.y ? next(p.y, cell.y, dir.y) * delta.y : Infinity,
 			step.z ? next(p.z, cell.z, dir.z) * delta.z : Infinity
 		);
-		const wrapper = schematic.schematicWrapper;
-		const blocks = new SchematicBlocks(wrapper);
+		const wrapper: SchematicWrapper = schematic.schematicWrapper;
+		const blocks = regionResolver(wrapper);
 		const revision = schematic.schematicRevision;
 		let cache = this.pickedStates;
 		if (!cache || cache.source !== wrapper || cache.revision !== revision) {
@@ -1155,7 +1161,9 @@ export class SchematicViewer {
 		for (let i = 0; i < size * 3; i++) {
 			if (!box.containsPoint(cell)) break;
 			if (!hiddenCells?.has(`${cell.x},${cell.y},${cell.z}`)) {
-				const state = blocks.readState(cell.x, cell.y, cell.z, memoize);
+				const state = blocks
+					? blocks.readState(cell.x, cell.y, cell.z, memoize)
+					: wrapper.get_block_string(cell.x, cell.y, cell.z);
 				if (state && isPickable(state)) {
 					local.origin.copy(ray.origin).sub(cell);
 					local.direction.copy(ray.direction);
@@ -1176,7 +1184,11 @@ export class SchematicViewer {
 		return null;
 	}
 
-	private describeBlock(blocks: SchematicBlocks, cell: THREE.Vector3, state: string): PickedBlock {
+	private describeBlock(
+		blocks: SchematicBlocks | undefined,
+		cell: THREE.Vector3,
+		state: string
+	): PickedBlock {
 		const [id, props = ""] = state.replace(/\]$/, "").split("[");
 		const properties: Record<string, string> = {};
 		for (const pair of props.split(",")) {
@@ -1185,21 +1197,7 @@ export class SchematicViewer {
 		}
 		let blockEntity: unknown;
 		try {
-			blockEntity = blocks.readBlockEntity(cell.x, cell.y, cell.z, undefined, (position) => {
-				const source = this.displayedSchematic;
-				const wrapper = source.schematicWrapper;
-				const revision = source.schematicRevision;
-				let cache = this.pickedEntities;
-				if (!cache || cache.source !== wrapper || cache.revision !== revision) {
-					cache = {
-						source: wrapper,
-						revision,
-						read: blocks.createBlockEntityReader(),
-					};
-					this.pickedEntities = cache;
-				}
-				return cache.read(position);
-			});
+			blockEntity = this.readPickedEntity(blocks, cell);
 		} catch {
 			/* no block entity */
 		}
@@ -1210,6 +1208,25 @@ export class SchematicViewer {
 			state,
 			blockEntity,
 		};
+	}
+
+	private readPickedEntity(blocks: SchematicBlocks | undefined, { x, y, z }: THREE.Vector3) {
+		const source = this.displayedSchematic;
+		const wrapper: SchematicWrapper = source.schematicWrapper;
+		if (!blocks) return wrapper.get_block_entity?.(x, y, z) ?? undefined;
+		return blocks.readBlockEntity(x, y, z, undefined, (position) => {
+			const revision = source.schematicRevision;
+			let cache = this.pickedEntities;
+			if (!cache || cache.source !== wrapper || cache.revision !== revision) {
+				cache = {
+					source: wrapper,
+					revision,
+					read: blocks.createBlockEntityReader(),
+				};
+				this.pickedEntities = cache;
+			}
+			return cache.read(position);
+		});
 	}
 
 	highlightBlock(position: { x: number; y: number; z: number } | null): void {
@@ -1237,11 +1254,10 @@ export class SchematicViewer {
 			schematic.group.updateWorldMatrix(true, false);
 			this.highlight.parent?.updateWorldMatrix(true, false);
 			// outline the block's visible shape, not its whole cell
-			const state = new SchematicBlocks(schematic.schematicWrapper).readState(
-				position.x,
-				position.y,
-				position.z
-			);
+			const wrapper: SchematicWrapper = schematic.schematicWrapper;
+			const blocks = regionResolver(wrapper);
+			const { x, y, z } = position;
+			const state = blocks ? blocks.readState(x, y, z) : wrapper.get_block_string(x, y, z);
 			const shape = this.shapes.box(state ?? "");
 			const size = shape.getSize(new THREE.Vector3()).max(new THREE.Vector3(0.02, 0.02, 0.02));
 			const center = shape.getCenter(new THREE.Vector3());

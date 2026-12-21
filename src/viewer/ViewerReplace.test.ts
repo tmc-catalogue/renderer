@@ -97,7 +97,20 @@ async function open(schematic: SchematicWrapper) {
 		layerChain: Promise.resolve(),
 		loadChain: Promise.resolve(),
 	}) as SchematicViewer;
-	return { viewer, source, schematics };
+	return { viewer, source, schematics, renderer };
+}
+
+async function openForPicking(schematic: SchematicWrapper) {
+	const { viewer, source, renderer } = await open(schematic);
+	source.setPosition(new THREE.Vector3());
+	const camera = new THREE.OrthographicCamera(-1, 1, 1, -1);
+	camera.position.z = 5;
+	camera.updateMatrixWorld();
+	Object.assign(renderer, { cameraManager: { activeCamera: { camera } } });
+	const canvas = document.createElement("canvas");
+	vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+	Object.assign(viewer, { canvas });
+	return { viewer, source, pick: () => viewer.pickBlock(50, 50) };
 }
 
 const state = (schematic: SchematicWrapper, x: number, y: number, z: number) =>
@@ -122,6 +135,61 @@ function stairsBuild() {
 	);
 	return schematic;
 }
+
+describe("SchematicViewer.pickBlock", () => {
+	it("reads live states and entities without copying palettes for single-region picks or highlights", async () => {
+		const schematic = wrapper();
+		schematic.setBlockWithNbt(0, 0, 0, "minecraft:chest[facing=north]", { Probe: "1" });
+		schematic.set_block(0, 0, 2, "minecraft:stone");
+		const { viewer, source, pick } = await openForPicking(schematic);
+		const palettes = vi.spyOn(schematic, "get_all_palettes");
+		const palette = vi.spyOn(schematic, "get_palette");
+		const snapshot = vi.spyOn(schematic, "toSnapshot");
+		expect(pick()?.id).toBe("minecraft:stone");
+		source.hiddenCells.add("0,0,2");
+		const position = { x: 0, y: 0, z: 0 };
+		expect(pick()).toMatchObject({
+			position,
+			id: "minecraft:chest",
+			properties: { facing: "north" },
+			blockEntity: { nbt: { Probe: 1 } },
+		});
+		viewer.highlightBlock(position);
+		schematic.setBlockEntity(0, 0, 0, "minecraft:chest", "{Probe:2}");
+		expect(pick()?.blockEntity).toMatchObject({ nbt: { Probe: 2 } });
+		schematic.set_block(0, 0, 1, "minecraft:diamond_block");
+		expect(pick()).toMatchObject({ id: "minecraft:diamond_block", blockEntity: undefined });
+		expect(palettes).not.toHaveBeenCalled();
+		expect(palette).not.toHaveBeenCalled();
+		expect(snapshot).not.toHaveBeenCalled();
+	});
+
+	it("resolves overlapping regions added directly after a single-region pick", async () => {
+		const schematic = wrapper();
+		schematic.set_block(0, 0, 0, "minecraft:stone");
+		schematic.set_block(0, 0, 2, "minecraft:stone");
+		const { source, pick } = await openForPicking(schematic);
+		source.hiddenCells.add("0,0,2");
+		expect(pick()?.id).toBe("minecraft:stone");
+		schematic.set_block_in_region("detail", 0, 0, 1, "minecraft:gold_block");
+		expect(schematic.get_block_string(0, 0, 1)).toBe("minecraft:air");
+		expect(pick()?.id).toBe("minecraft:gold_block");
+	});
+
+	it("follows the displayed layer through replacement and undo", async () => {
+		const schematic = wrapper();
+		schematic.set_block(0, 0, 0, "minecraft:stone");
+		schematic.set_block(0, 0, 1, "minecraft:gold_block");
+		const { viewer, pick } = await openForPicking(schematic);
+		expect(pick()?.id).toBe("minecraft:gold_block");
+		await viewer.setLayerView({ axis: "z", top: 0, single: true });
+		expect(pick()?.id).toBe("minecraft:stone");
+		await viewer.replaceBlockAt({ x: 0, y: 0, z: 0 }, "dirt");
+		expect(pick()?.id).toBe("minecraft:dirt");
+		await viewer.undoReplace();
+		expect(pick()?.id).toBe("minecraft:stone");
+	});
+});
 
 describe("SchematicViewer.setEntityHitboxesVisible", () => {
 	it("toggles one helper without remeshing and follows viewer layer changes", async () => {
