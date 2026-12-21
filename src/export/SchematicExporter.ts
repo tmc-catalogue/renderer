@@ -358,6 +358,21 @@ export class SchematicExporter {
 					const attr = originalGeometry.getAttribute(name);
 					if (attr) {
 						const array = attr.array;
+						// Preserve the float normal format for export and for recomputation
+						// on the clone, even when WebGL uses normalized bytes.
+						if (
+							name === "normal" &&
+							attr.normalized &&
+							array instanceof Int8Array &&
+							attr.itemSize === 3
+						) {
+							const normals = new THREE.BufferAttribute(new Float32Array(attr.count * 3), 3);
+							for (let i = 0; i < attr.count; i++) {
+								normals.setXYZ(i, attr.getX(i), attr.getY(i), attr.getZ(i));
+							}
+							clonedGeometry.setAttribute(name, normals);
+							continue;
+						}
 						// Create a copy of the typed array
 						const ArrayConstructor = array.constructor as new (length: number) => typeof array;
 						const newArray = new ArrayConstructor(array.length);

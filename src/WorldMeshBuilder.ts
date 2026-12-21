@@ -1304,8 +1304,7 @@ export class WorldMeshBuilder {
 			}
 
 			if (optimized.normals) {
-				const normAttr = new THREE.BufferAttribute(optimized.normals, 3);
-				geometry.setAttribute("normal", normAttr);
+				geometry.setAttribute("normal", this.batchNormalAttribute(optimized.normals));
 			}
 
 			if (optimized.uvs) {
@@ -1333,16 +1332,29 @@ export class WorldMeshBuilder {
 		return meshes;
 	}
 
+	private batchNormalAttribute(normals: Int8Array | Float32Array): THREE.BufferAttribute {
+		if (!(normals instanceof Int8Array)) return new THREE.BufferAttribute(normals, 3);
+
+		// WebGL and Three's normalized getters both decode these components exactly.
+		// Other values can differ from Float32 rounding, and -128 would clamp to -1.
+		if (this.schematicRenderer.renderManager?.renderer?.isWebGLRenderer === true) {
+			for (let i = 0; i < normals.length; i++) {
+				const value = normals[i];
+				if (value !== 0 && value !== 127 && value !== -127) {
+					return new THREE.BufferAttribute(convertInt8NormalsToFloat32(normals), 3);
+				}
+			}
+			return new THREE.BufferAttribute(normals, 3, true);
+		}
+		return new THREE.BufferAttribute(convertInt8NormalsToFloat32(normals), 3);
+	}
+
 	/**
 	 * OPTIMIZATION: Sort geometry data by material index to merge groups
 	 * This reduces draw calls from N_blocks to N_materials per mesh
 	 */
 	private optimizeGeometryGroups(meshData: any): any {
 		if (!meshData.groups || meshData.groups.length <= 1) {
-			// Pre-convert normals if needed
-			if (meshData.normals && meshData.normals instanceof Int8Array) {
-				meshData.normals = convertInt8NormalsToFloat32(meshData.normals);
-			}
 			return meshData;
 		}
 
@@ -1351,9 +1363,6 @@ export class WorldMeshBuilder {
 		const uniqueMaterials = new Set(meshData.groups.map((g: any) => g.materialIndex)).size;
 		if (meshData.groups.length <= uniqueMaterials * 1.5) {
 			// Already optimized enough
-			if (meshData.normals && meshData.normals instanceof Int8Array) {
-				meshData.normals = convertInt8NormalsToFloat32(meshData.normals);
-			}
 			return meshData;
 		}
 
@@ -1431,18 +1440,12 @@ export class WorldMeshBuilder {
 			});
 		}
 
-		// 4. Handle Normals conversion
-		let finalNormals = normals;
-		if (normals && normals instanceof Int8Array) {
-			finalNormals = convertInt8NormalsToFloat32(normals);
-		}
-
 		// If we only reordered indices, we can reuse vertex buffers!
 		// This is much faster than moving vertices.
 		if (newIndices) {
 			return {
 				positions: positions, // Unchanged
-				normals: finalNormals, // Converted but order unchanged
+				normals,
 				uvs: uvs, // Unchanged
 				indices: newIndices, // REORDERED
 				groups: newGroups, // OPTIMIZED
