@@ -10,6 +10,7 @@ import {
 } from "./ConnectedGlass";
 import { buildEndPortalMesh, makeEndPortalMaterial } from "./EndPortal";
 import { GpuMeshBuilder } from "./GpuMeshBuilder";
+import { SurfaceIndex } from "./SurfaceIndex";
 import { createFluidMaterial } from "./WaterMesher";
 
 const colors = [
@@ -113,6 +114,90 @@ describe("connected glass surfaces", () => {
 			).toBe(true);
 		}
 	});
+	it("shares hits and misses across a busy section but discards them between edits", () => {
+		const index = new SurfaceIndex();
+		for (let x = -16; x < 0; x++)
+			for (const y of [-16, -15, -1])
+				for (const z of [-16, -15, -1])
+					index.set(x, y, z, x === -8 ? "blue_stained_glass" : "glass");
+		index.set(-17, -16, -16, "glass");
+		index.set(0, 0, -1, "glass");
+		index.set(-1, -1, 0, "blue_stained_glass");
+		index.set(-16, -17, -17, "glass");
+		index.set(-13, -15, -15, "glass_pane[east=true]");
+		index.set(-12, -15, -15, "glass_pane[west=true]");
+		const cells = index.sections.get("-1,-1,-1")!;
+		const templates = new Map([
+			["glass", faces("glass")],
+			["blue_stained_glass", faces("blue_stained_glass")],
+			["glass_pane[east=true]", faces("glass_pane", true)],
+			["glass_pane[west=true]", faces("glass_pane", true)],
+		]);
+		const materials = new Map(
+			[...templates.values()].map(([face]) => [face.texture, new THREE.MeshBasicMaterial()])
+		);
+		const check = () => {
+			const reads = new Set<string>();
+			const actual = buildGlassMeshes(
+				(x, y, z) => {
+					const key = `${x},${y},${z}`;
+					if (reads.has(key)) throw new Error(`Repeated read of ${key}`);
+					reads.add(key);
+					return index.getBlock(x, y, z);
+				},
+				cells,
+				templates,
+				materials
+			);
+			const expected = buildGlassMeshes(index.getBlock, cells.values(), templates, materials);
+			expect(actual).toHaveLength(expected.length);
+			for (const [i, { geometry, material }] of actual.entries()) {
+				const reference = expected[i].geometry;
+				expect(material).toBe(expected[i].material);
+				expect(geometry.index?.array).toEqual(reference.index?.array);
+				for (const key of Object.keys(reference.attributes)) {
+					expect(geometry.getAttribute(key).array).toEqual(reference.getAttribute(key).array);
+				}
+				geometry.dispose();
+				reference.dispose();
+			}
+		};
+		check();
+		index.set(-17, -16, -16, "air");
+		index.set(-1, -1, 0, "glass");
+		index.set(-1, 0, -1, "glass");
+		index.set(-16, -16, -16, "blue_stained_glass");
+		check();
+		materials.forEach((m) => m.dispose());
+	});
+	it("switches index width when a section needs the reserved 0xffff index", () => {
+		const state = "nether_portal";
+		const template = faces(state).slice(0, 4);
+		const material = new THREE.MeshBasicMaterial();
+		// Four quads per cell, exactly 65,536 vertices in a full section.
+		const cells = Array.from({ length: 4096 }, (_, i) => ({
+			x: i & 15,
+			y: i >> 8,
+			z: (i >> 4) & 15,
+			state,
+		}));
+		for (const count of [4095, 4096]) {
+			const [{ geometry }] = buildGlassMeshes(
+				() => undefined,
+				cells.slice(0, count),
+				new Map([[state, template]]),
+				new Map([[template[0].texture, material]])
+			);
+			expect(geometry.index).toBeInstanceOf(
+				count === 4096 ? THREE.Uint32BufferAttribute : THREE.Uint16BufferAttribute
+			);
+			expect(geometry.index?.count).toBe(count * 4 * 6);
+			expect(Math.max(...geometry.index!.array.slice(-6))).toBe(count * 16 - 1);
+			expect(geometry.hasAttribute("aSurfaceLayer")).toBe(false);
+			geometry.dispose();
+		}
+		material.dispose();
+	});
 	it("distinguishes the missing diagonal in an L-shaped window", () => {
 		const { get, templates } = scene([
 			[0, 0, 0, "glass"],
@@ -127,6 +212,36 @@ describe("connected glass surfaces", () => {
 			x === 1 && y === 1 && z === 0 ? "glass" : get(x, y, z);
 		expect(glassConnections(front, "glass", 0, 0, 0, full, templates)[7]).toBe(1);
 	});
+	it.each([false, true])(
+		"keeps distant custom-model probes distinct from adjacent edges and corners (dense %s)",
+		(dense) => {
+			const material = new THREE.MeshBasicMaterial();
+			material.userData.texturePath = "block/glass";
+			const parts = [1, 4].map((height) => ({
+				geometry: new THREE.PlaneGeometry(1, height),
+				material,
+			}));
+			const index = new SurfaceIndex();
+			for (let i = 0; i < (dense ? 128 : 0); i++) index.set(i & 15, i >> 4, 0, "ice");
+			index.set(0, 15, 0, "glass");
+			index.set(0, 17, 0, "glass");
+			index.set(1, 17, 0, "glass");
+			const [{ geometry }] = buildGlassMeshes(
+				index.getBlock,
+				index.sections.get("0,0,0")!,
+				new Map([["glass", surfaceFaces(parts)]]),
+				new Map([["block/glass", material]])
+			);
+			// Only the tall face meets the glass two cells above it.
+			const expected = new Uint8Array(32);
+			for (let v = 4; v < 8; v++) expected[v * 4 + 3] = 1;
+			expect(geometry.getAttribute("aEdges").array).toEqual(expected);
+			expect(geometry.getAttribute("aCorners").array).toEqual(expected);
+			parts.forEach((part) => part.geometry.dispose());
+			geometry.dispose();
+			material.dispose();
+		}
+	);
 	it("preserves stained alpha below 50% and restores texture UVs from the atlas", () => {
 		const material = makeGlassMaterial(new THREE.Texture(), true);
 		expect(material.transparent).toBe(true);
@@ -297,10 +412,16 @@ describe("connected glass surfaces", () => {
 			{ material: fluid, clip: { value: new THREE.Vector2() }, batch: sections.get("1,0,0")! }
 		);
 		expect(meshes.map((m) => m.name)).toEqual(["translucent-surfaces"]);
-		const layers = new Set(meshes[0].geometry.getAttribute("aSurfaceLayer").array);
-		expect(layers).toEqual(new Set([0, 32]));
-		expect(meshes[0].geometry.index!.count / 6).toBe(6 + 2);
+		const mixed = meshes[0].geometry;
+		expect(mixed.getAttribute("aEdges")).toBeInstanceOf(THREE.Uint8BufferAttribute);
+		expect(mixed.getAttribute("aCorners")).toBeInstanceOf(THREE.Uint8BufferAttribute);
+		expect(mixed.getAttribute("aSurfaceLayer").array).toEqual(new Float32Array(32).fill(32, 24));
+		expect(mixed.index!.count / 6).toBe(6 + 2);
+		expect(Array.from(mixed.index!.array.slice(-12))).toEqual([
+			24, 25, 26, 24, 26, 27, 28, 30, 29, 28, 31, 30,
+		]);
 		expect(meshes[0].material).toMatchObject({ transparent: true, polygonOffset: true });
+		mixed.dispose();
 		glass.dispose();
 		fluid.dispose();
 		geometry.dispose();

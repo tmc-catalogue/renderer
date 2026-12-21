@@ -6,14 +6,12 @@ import { installSurfaceSorting } from "./SurfaceSorting";
 
 const EPS = 1e-4;
 const baseName = (state: string) => state.split("[")[0].replace(/^minecraft:/, "");
+const glassName = /^(glass|glass_pane|tinted_glass|[a-z_]+_stained_glass(?:_pane)?)$/;
+/** Blended full blocks that, like glass, hide their faces against the same block. */
+const halfTransparentName = /^(slime_block|honey_block|ice|frosted_ice)$/;
 
 export function isGlass(state: string): boolean {
-	return /^(glass|glass_pane|tinted_glass|[a-z_]+_stained_glass(?:_pane)?)$/.test(baseName(state));
-}
-
-/** Blended full blocks that, like glass, hide their faces against the same block. */
-function isHalfTransparent(state: string): boolean {
-	return /^(slime_block|honey_block|ice|frosted_ice)$/.test(baseName(state));
+	return glassName.test(baseName(state));
 }
 
 /**
@@ -21,10 +19,11 @@ function isHalfTransparent(state: string): boolean {
  * as a whole, so slime behind a portal painted over it from every angle.
  */
 export function isSurfaceBlock(state: string): boolean {
+	const name = baseName(state);
 	return (
-		isGlass(state) ||
-		isHalfTransparent(state) ||
-		/^(nether_portal|end_portal)$/.test(baseName(state))
+		glassName.test(name) ||
+		halfTransparentName.test(name) ||
+		/^(nether_portal|end_portal)$/.test(name)
 	);
 }
 
@@ -88,9 +87,28 @@ function contains(face: SurfaceFace, point: THREE.Vector3): boolean {
 	);
 }
 
-interface FaceInfo {
+interface Probe {
 	offset: THREE.Vector3;
-	probes: Array<{ point: THREE.Vector3; offset: THREE.Vector3 }>;
+	slot: number;
+	step: number;
+}
+
+// The same offset indexes a cell's 3³ cache or a section padded by one cell on all sides.
+function prepareProbe(offset: THREE.Vector3): Probe {
+	const { x, y, z } = offset;
+	const local = Math.abs(x) <= 1 && Math.abs(y) <= 1 && Math.abs(z) <= 1;
+	return {
+		offset,
+		slot: local ? 13 + x + 3 * (z + 3 * y) : -1,
+		step: x + 18 * (z + 18 * y),
+	};
+}
+
+interface FaceInfo {
+	face: SurfaceFace;
+	center: THREE.Vector3;
+	neighbor: Probe;
+	probes: Array<{ point: THREE.Vector3; probe: Probe }>;
 	hidden: WeakMap<SurfaceFace[], boolean>;
 	connected: WeakMap<SurfaceFace[], number>;
 	vertices: number[];
@@ -136,7 +154,7 @@ function prepareFace(face: SurfaceFace): FaceInfo {
 		const offset = p.clone().addScalar(0.5).floor();
 		for (const axis of ["x", "y", "z"] as const)
 			if (Math.abs(face.normal[axis]) > 0.999) offset[axis] = 0;
-		return { point: p.sub(offset), offset };
+		return { point: p.sub(offset), probe: prepareProbe(offset) };
 	});
 	const vertices: number[] = [],
 		indices: number[] = [];
@@ -151,7 +169,9 @@ function prepareFace(face: SurfaceFace): FaceInfo {
 		indices.push(i);
 	}
 	const info = {
-		offset: face.normal.clone().round(),
+		face,
+		center,
+		neighbor: prepareProbe(face.normal.clone().round()),
 		probes,
 		hidden: new WeakMap<SurfaceFace[], boolean>(),
 		connected: new WeakMap<SurfaceFace[], number>(),
@@ -167,12 +187,13 @@ export function hiddenGlassFace(face: SurfaceFace, neighbors: SurfaceFace[]): bo
 	const info = prepareFace(face);
 	const cached = info.hidden.get(neighbors);
 	if (cached !== undefined) return cached;
+	const { offset } = info.neighbor;
 	const hidden =
-		info.offset.distanceTo(face.normal) < EPS &&
+		offset.distanceTo(face.normal) < EPS &&
 		neighbors.some(
 			(other) =>
 				other.normal.dot(face.normal) < -0.999 &&
-				face.positions.every((p) => contains(other, p.clone().sub(info.offset)))
+				face.positions.every((p) => contains(other, p.clone().sub(offset)))
 		);
 	info.hidden.set(neighbors, hidden);
 	return hidden;
@@ -190,11 +211,22 @@ export function glassConnections(
 ): number[] {
 	const info = prepareFace(face);
 	const name = names?.get(state) ?? baseName(state);
-	return info.probes.map(({ offset }, i) => {
-		if (offset.lengthSq() === 0) return 0;
+	const mask = connectionMask(info, ({ offset }) => {
 		const neighbor = getBlock(x + offset.x, y + offset.y, z + offset.z) || "";
 		const faces = templates.get(neighbor);
-		if (!faces || (names?.get(neighbor) ?? baseName(neighbor)) !== name) return 0;
+		return faces && (names?.get(neighbor) ?? baseName(neighbor)) === name ? faces : null;
+	});
+	return info.probes.map((_, i) => (mask >> i) & 1);
+}
+
+function connectionMask(info: FaceInfo, match: (probe: Probe) => SurfaceFace[] | null): number {
+	const { face, probes } = info;
+	let result = 0;
+	for (let i = 0; i < probes.length; i++) {
+		const { probe } = probes[i];
+		if (probe.slot === 13) continue;
+		const faces = match(probe);
+		if (!faces) continue;
 		let mask = info.connected.get(faces);
 		if (mask === undefined) {
 			mask = 0;
@@ -209,8 +241,9 @@ export function glassConnections(
 			});
 			info.connected.set(faces, mask);
 		}
-		return (mask >> i) & 1;
-	});
+		result |= mask & (1 << i);
+	}
+	return result;
 }
 
 const opaqueHighlights = new WeakMap<THREE.Material, THREE.Material>();
@@ -626,156 +659,173 @@ interface Batch {
 	layers?: number[];
 }
 
-function batchGeometry(batches: Batch[]): THREE.BufferGeometry {
-	const concat = (pick: (b: Batch) => number[]) => batches.flatMap(pick);
-	const geometry = new THREE.BufferGeometry();
-	geometry.setAttribute(
-		"position",
-		new THREE.Float32BufferAttribute(
-			concat((b) => b.positions),
-			3
-		)
-	);
-	geometry.setAttribute(
-		"uv",
-		new THREE.Float32BufferAttribute(
-			concat((b) => b.uvs),
-			2
-		)
-	);
-	geometry.setAttribute(
-		"aEdges",
-		new THREE.Uint8BufferAttribute(
-			concat((b) => b.edges),
-			4
-		)
-	);
-	geometry.setAttribute(
-		"aCorners",
-		new THREE.Uint8BufferAttribute(
-			concat((b) => b.corners),
-			4
-		)
-	);
-	geometry.setAttribute(
-		"aCellY",
-		new THREE.Float32BufferAttribute(
-			concat((b) => b.cellY),
-			1
-		)
-	);
-	geometry.setAttribute(
-		"aDarken",
-		new THREE.Float32BufferAttribute(
-			concat((b) => b.darken),
-			1
-		)
-	);
-	if (batches.length > 1 || batches[0].layers)
-		geometry.setAttribute(
-			"aSurfaceLayer",
-			new THREE.Float32BufferAttribute(
-				batches.flatMap((b, layer) => b.layers ?? Array(b.cellY.length).fill(layer)),
-				1
-			)
-		);
-	const indices: number[] = [];
-	let base = 0;
-	for (const b of batches) {
-		for (const i of b.indices) indices.push(base + i);
-		base += b.cellY.length;
-	}
-	geometry.setIndex(indices);
-	geometry.computeBoundingSphere();
-	return geometry;
+/** Keep one reference per visible face until material grouping determines the final buffer sizes. */
+interface FaceBatch {
+	material: THREE.Material;
+	section: string;
+	vertexCount: number;
+	faces: Array<{ info: FaceInfo; x: number; y: number; z: number; mask: number; darken: number }>;
 }
 
-/** Called once per occupied section. Work scales with surface cells, not bounds. */
+function batchGeometry(batches: FaceBatch[], water?: Batch) {
+	let vertices = water?.cellY.length ?? 0;
+	let faces = (water?.indices.length ?? 0) / 6;
+	for (const batch of batches) {
+		vertices += batch.vertexCount;
+		faces += batch.faces.length;
+	}
+	const geometry = new THREE.BufferGeometry();
+	const position = new THREE.Float32BufferAttribute(vertices * 3, 3);
+	const uv = new THREE.Float32BufferAttribute(vertices * 2, 2);
+	const edges = new THREE.Uint8BufferAttribute(vertices * 4, 4);
+	const corners = new THREE.Uint8BufferAttribute(vertices * 4, 4);
+	const cellY = new THREE.Float32BufferAttribute(vertices, 1);
+	const shade = new THREE.Float32BufferAttribute(vertices, 1);
+	const needsLayers = water ? batches.length > 0 || water.layers : batches.length > 1;
+	const layers = needsLayers ? new THREE.Float32BufferAttribute(vertices, 1) : undefined;
+	// All vertices are referenced. As in BufferGeometry.setIndex, 0xffff is reserved.
+	const Index = vertices > 0xffff ? THREE.Uint32BufferAttribute : THREE.Uint16BufferAttribute;
+	const indices = new Index(faces * 6, 1);
+	const centers = new Float32Array(faces * 3);
+	const cells = new Int32Array(faces * 3);
+	let v = 0,
+		index = 0,
+		coord = 0;
+	for (let layer = 0; layer < batches.length; layer++) {
+		const batch = batches[layer];
+		layers?.array.fill(layer, v, v + batch.vertexCount);
+		for (const { info, x, y, z, mask, darken } of batch.faces) {
+			const { face, center } = info;
+			for (const i of info.indices) indices.array[index++] = v + i;
+			for (const k of info.vertices) {
+				const p = face.positions[k],
+					tex = face.uvs[k];
+				position.setXYZ(v, p.x + x, p.y + y, p.z + z);
+				uv.setXY(v, tex.x, tex.y);
+				if (mask) {
+					edges.setXYZW(v, mask & 1, (mask >> 1) & 1, (mask >> 2) & 1, (mask >> 3) & 1);
+					corners.setXYZW(v, (mask >> 4) & 1, (mask >> 5) & 1, (mask >> 6) & 1, (mask >> 7) & 1);
+				}
+				cellY.array[v] = y;
+				shade.array[v++] = darken;
+			}
+			centers[coord] = center.x + x;
+			centers[coord + 1] = center.y + y;
+			centers[coord + 2] = center.z + z;
+			cells[coord] = x;
+			cells[coord + 1] = y;
+			cells[coord + 2] = z;
+			coord += 3;
+		}
+	}
+	// Fluid vertices are already expanded, and always follow the material layers.
+	if (water) {
+		position.array.set(water.positions, v * 3);
+		uv.array.set(water.uvs, v * 2);
+		edges.array.set(water.edges, v * 4);
+		corners.array.set(water.corners, v * 4);
+		cellY.array.set(water.cellY, v);
+		shade.array.set(water.darken, v);
+		if (water.layers) layers?.array.set(water.layers, v);
+		else layers?.array.fill(batches.length, v);
+		for (const i of water.indices) indices.array[index++] = v + i;
+		centers.set(water.centers, coord);
+		cells.set(water.cells, coord);
+	}
+	geometry.setAttribute("position", position);
+	geometry.setAttribute("uv", uv);
+	geometry.setAttribute("aEdges", edges);
+	geometry.setAttribute("aCorners", corners);
+	geometry.setAttribute("aCellY", cellY);
+	geometry.setAttribute("aDarken", shade);
+	if (layers) geometry.setAttribute("aSurfaceLayer", layers);
+	geometry.setIndex(indices);
+	geometry.computeBoundingSphere();
+	return { geometry, centers, cells };
+}
+
+interface SurfaceTemplate {
+	name: string;
+	faces: SurfaceFace[];
+	glass: boolean;
+	shaded: boolean;
+}
+
+/** A map is one complete SurfaceIndex section. Generic iterables may span sections. */
 export function buildGlassMeshes(
 	getBlock: GetBlock,
-	cells: Iterable<SurfaceCell>,
+	cells: Iterable<SurfaceCell> | Map<number, SurfaceCell>,
 	templates: ReadonlyMap<string, SurfaceFace[]>,
 	materials: ReadonlyMap<string, THREE.Material>,
 	fluid?: SurfaceFluid
 ): THREE.Mesh[] {
-	const batches = new Map<string, Batch>();
-	const names = new Map([...templates.keys()].map((state) => [state, baseName(state)]));
-	for (const { x, y, z, state } of cells) {
-		const faces = templates.get(state);
-		if (!faces) continue;
-		const glass = isGlass(state);
-		const shaded = isHalfTransparent(state);
-		const culled = glass || shaded;
+	const batches = new Map<string, FaceBatch>();
+	const models = new Map<string, SurfaceTemplate>();
+	for (const [state, faces] of templates) {
+		const name = baseName(state);
+		models.set(state, {
+			name,
+			faces,
+			glass: glassName.test(name),
+			shaded: halfTransparentName.test(name),
+		});
+	}
+	// Amortize a single padded grid over busy sections. Resolve only probed cells, caching
+	// misses as null. Store the actual template since adjacent blocks can be different colors.
+	const dense = cells instanceof Map && cells.size >= 128;
+	const neighbors = new Array<SurfaceTemplate | null | undefined>(dense ? 18 ** 3 : 27);
+	let batch: FaceBatch | undefined;
+	for (const { x, y, z, state } of cells instanceof Map ? cells.values() : cells) {
+		const model = models.get(state);
+		if (!model) continue;
+		const { name, faces, glass, shaded } = model;
+		const section = `${x >> 4},${y >> 4},${z >> 4}`;
+		const center = (x & 15) + 1 + 18 * ((z & 15) + 1 + 18 * ((y & 15) + 1));
+		if (dense) neighbors[center] = model;
+		else neighbors.fill(undefined);
+		const match = (probe: Probe) => {
+			// Custom models can extend beyond the padding. Never fold those offsets into a row.
+			const slot = probe.slot < 0 ? -1 : dense ? center + probe.step : probe.slot;
+			let neighbor = slot < 0 ? undefined : neighbors[slot];
+			if (neighbor === undefined) {
+				const offset = probe.offset;
+				neighbor = models.get(getBlock(x + offset.x, y + offset.y, z + offset.z) || "") ?? null;
+				if (slot >= 0) neighbors[slot] = neighbor;
+			}
+			return neighbor?.name === name ? neighbor.faces : null;
+		};
 		for (const face of faces) {
-			const info = prepareFace(face),
-				offset = info.offset;
-			const neighbor = getBlock(x + offset.x, y + offset.y, z + offset.z) || "";
-			const neighborFaces = templates.get(neighbor);
-			if (
-				culled &&
-				neighborFaces &&
-				names.get(state) === names.get(neighbor) &&
-				hiddenGlassFace(face, neighborFaces)
-			)
-				continue;
-			const connection = glass
-				? glassConnections(face, state, x, y, z, getBlock, templates, names)
-				: [0, 0, 0, 0, 0, 0, 0, 0];
 			const material = materials.get(face.texture);
 			if (!material) continue;
-			const section = `${x >> 4},${y >> 4},${z >> 4}`;
-			const key = `${material.uuid}:${section}`;
-			let batch = batches.get(key);
-			if (!batch) {
-				batch = {
-					material,
-					section,
-					positions: [],
-					uvs: [],
-					edges: [],
-					corners: [],
-					cellY: [],
-					darken: [],
-					indices: [],
-					centers: [],
-					cells: [],
-				};
-				batches.set(key, batch);
+			const info = prepareFace(face);
+			if (glass || shaded) {
+				const neighborFaces = match(info.neighbor);
+				if (neighborFaces && hiddenGlassFace(face, neighborFaces)) continue;
 			}
-			const base = batch.cellY.length;
+			if (batch?.material !== material || batch.section !== section) {
+				const key = `${material.uuid}:${section}`;
+				batch = batches.get(key);
+				if (!batch) {
+					batch = { material, section, faces: [], vertexCount: 0 };
+					batches.set(key, batch);
+				}
+			}
+			const mask = glass ? connectionMask(info, match) : 0;
 			const darken = shaded ? faceDarkening(face.normal) : 0;
-			for (const k of info.vertices) {
-				const p = face.positions[k];
-				batch.positions.push(p.x + x, p.y + y, p.z + z);
-				batch.uvs.push(face.uvs[k].x, face.uvs[k].y);
-				batch.edges.push(connection[0], connection[1], connection[2], connection[3]);
-				batch.corners.push(connection[4], connection[5], connection[6], connection[7]);
-				batch.cellY.push(y);
-				batch.darken.push(darken);
-			}
-			for (const i of info.indices) batch.indices.push(base + i);
-			batch.centers.push(
-				(face.box.min.x + face.box.max.x) / 2 + x,
-				(face.box.min.y + face.box.max.y) / 2 + y,
-				(face.box.min.z + face.box.max.z) / 2 + z
-			);
-			batch.cells.push(x, y, z);
+			batch.faces.push({ info, x, y, z, mask, darken });
+			batch.vertexCount += info.vertices.length;
 		}
 	}
-	const build = (batches: Batch[], material: THREE.Material, name: string) => {
-		const mesh = new THREE.Mesh(batchGeometry(batches), material);
+	const build = (batches: FaceBatch[], material: THREE.Material, name: string, water?: Batch) => {
+		const { geometry, centers, cells } = batchGeometry(batches, water);
+		const mesh = new THREE.Mesh(geometry, material);
 		mesh.name = name;
 		mesh.userData.surfaceMesh = true;
-		installSurfaceSorting(
-			mesh,
-			new Float32Array(batches.flatMap((b) => b.centers)),
-			true,
-			new Int32Array(batches.flatMap((b) => b.cells))
-		);
+		installSurfaceSorting(mesh, centers, true, cells);
 		return mesh;
 	};
 	const meshes: THREE.Mesh[] = [];
-	const blended = new Map<string, Batch[]>();
+	const blended = new Map<string, FaceBatch[]>();
 	for (const b of batches.values()) {
 		const highlight = opaqueHighlights.get(b.material);
 		if (highlight) meshes.push(build([b], highlight, "glass-opaque-highlights"));
@@ -798,15 +848,14 @@ export function buildGlassMeshes(
 			const size = MAX_SURFACE_LAYERS - (i === 0 && water ? FLUID_UNITS : 0);
 			const group = section.slice(i, i + size);
 			const layers = group.map((b) => b.material);
-			const mesh =
-				i === 0 && water
-					? build(
-							[...group, water.batch],
-							sortedSurfaceMaterial(layers, water),
-							"translucent-surfaces"
-						)
-					: build(group, sortedSurfaceMaterial(layers), "translucent-surfaces");
-			if (i === 0 && water) mesh.userData.animatedSurface = water.material.userData.animated();
+			const fluidLayer = i === 0 ? water : undefined;
+			const mesh = build(
+				group,
+				sortedSurfaceMaterial(layers, fluidLayer),
+				"translucent-surfaces",
+				fluidLayer?.batch
+			);
+			if (fluidLayer) mesh.userData.animatedSurface = fluidLayer.material.userData.animated();
 			meshes.push(mesh);
 			i += size;
 		} while (i < section.length);

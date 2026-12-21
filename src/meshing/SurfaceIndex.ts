@@ -14,7 +14,9 @@ export const surfaceSectionKey = (x: number, y: number, z: number) =>
 /** Only surface-pass cells (glass, blended blocks, portals) are retained. Empty space never allocates a dense grid. */
 export class SurfaceIndex {
 	readonly sections = new Map<string, Map<number, SurfaceCell>>();
-	private lastKey = "";
+	private lastX = NaN;
+	private lastY = NaN;
+	private lastZ = NaN;
 	private lastSection: Map<number, SurfaceCell> | undefined;
 
 	set(x: number, y: number, z: number, state: string): void {
@@ -28,14 +30,20 @@ export class SurfaceIndex {
 			if (!section) this.sections.set(key, (section = new Map()));
 			section.set(local, { x, y, z, state });
 		}
-		this.lastKey = "";
+		this.lastX = NaN;
+		this.lastSection = undefined;
 	}
 
 	readonly getBlock = (x: number, y: number, z: number): string => {
-		const key = surfaceSectionKey(x, y, z);
-		if (key !== this.lastKey) {
-			this.lastKey = key;
-			this.lastSection = this.sections.get(key);
+		// Most consecutive edge/corner probes stay in the same section.
+		const sx = Math.floor(x / 16),
+			sy = Math.floor(y / 16),
+			sz = Math.floor(z / 16);
+		if (sx !== this.lastX || sy !== this.lastY || sz !== this.lastZ) {
+			this.lastX = sx;
+			this.lastY = sy;
+			this.lastZ = sz;
+			this.lastSection = this.sections.get(`${sx},${sy},${sz}`);
 		}
 		return this.lastSection?.get((x & 15) | ((z & 15) << 4) | ((y & 15) << 8))?.state || "";
 	};

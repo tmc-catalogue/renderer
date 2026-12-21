@@ -47,6 +47,23 @@ describe("sparse surface index", () => {
 		expect(corner.size).toBe(8);
 		expect(corner.has("1,1,1")).toBe(true);
 	});
+	it("does not reuse cached hits or misses across axes, large coordinates or edits", () => {
+		const index = new SurfaceIndex();
+		index.set(-1, -1, -1, "minecraft:glass");
+		for (const [x, y, z] of [
+			[15, -1, -1],
+			[-1, 15, -1],
+			[-1, -1, 15],
+			[2 ** 32 - 1, -1, -1],
+		]) {
+			expect(index.getBlock(-1, -1, -1)).toBe("minecraft:glass");
+			expect(index.getBlock(x, y, z)).toBe("");
+			index.set(x, y, z, "minecraft:ice");
+			expect(index.getBlock(x, y, z)).toBe("minecraft:ice");
+			index.set(x, y, z, "");
+			expect(index.getBlock(x, y, z)).toBe("");
+		}
+	});
 	it("frees the iterator after a read failure", async () => {
 		const iterator = {
 			has_next: () => true,

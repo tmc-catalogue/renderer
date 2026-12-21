@@ -2254,7 +2254,7 @@ export class SchematicObject extends EventEmitter {
 			if (!cells && !water) continue;
 			const built = buildGlassMeshes(
 				this.surfaceIndex.getBlock,
-				cells?.values() ?? [],
+				cells ?? [],
 				this.surfaceTemplates,
 				this.surfaceMaterials,
 				water && {
