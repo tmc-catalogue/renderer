@@ -446,6 +446,62 @@ describe("batched mesh scheduling", () => {
 		expect(new Set(active)).toEqual(new Set(primary === helper ? checked : [checked[0]]));
 	});
 
+	it("returns a worker to queued work when animation frames stop without disposal", async () => {
+		runBatchWorkers();
+		const builder = createBuilder(async () => box(), 1);
+		await builder.precomputePaletteGeometries([{ name: "stone" }]);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const cancel = vi.fn();
+		vi.stubGlobal("requestAnimationFrame", () => 42);
+		vi.stubGlobal("cancelAnimationFrame", cancel);
+		try {
+			const build = builder.processChunksBatched(chunks(67));
+			const queued = builder.getChunkGeometries(chunks(1)[0]);
+			await vi.advanceTimersByTimeAsync(49);
+			expect(postMessage.mock.calls.some(([m]) => m.type === "buildChunk")).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(cancel).toHaveBeenCalledWith(42);
+			const meshes = await build;
+			expect(meshes).toHaveLength(2);
+			meshes.forEach((mesh) => mesh.geometry.dispose());
+			expect((await queued).geometries).toHaveLength(1);
+			expect(started).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("disposes completed meshes while the next animation frame is suspended", async () => {
+		runBatchWorkers();
+		const builder = createBuilder(async () => box(), 2);
+		await builder.precomputePaletteGeometries([{ name: "stone" }]);
+		const frame = vi.fn(() => 42);
+		const cancel = vi.fn();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		vi.stubGlobal("requestAnimationFrame", frame);
+		vi.stubGlobal("cancelAnimationFrame", cancel);
+		try {
+			const build = builder.processChunksBatched(chunks(65));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(frame).toHaveBeenCalledOnce();
+			const dispose = vi.spyOn(THREE.BufferGeometry.prototype, "dispose");
+			builder.dispose();
+			const paletteDisposals = dispose.mock.calls.length;
+			await expect(build).rejects.toThrow("Mesh builder disposed");
+			expect(cancel).toHaveBeenCalledWith(42);
+			expect(vi.getTimerCount()).toBe(0);
+			expect(dispose).toHaveBeenCalledTimes(paletteDisposals + 1);
+			expect(postMessage.mock.calls.filter(([m]) => m.type === "buildChunkBatched")).toHaveLength(
+				64
+			);
+		} finally {
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
 	it.each([false, true])(
 		"matches serial buffers and groups with reversed worker completion (SAB: %s)",
 		async (shared) => {

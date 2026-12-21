@@ -73,7 +73,7 @@ type SchematicMeshBuild = {
 	previewShown?: boolean;
 };
 
-function afterPreviewFrame(): Promise<void> {
+function waitForFrame(stage: "preview" | "upload"): Promise<void> {
 	if (
 		typeof requestAnimationFrame !== "function" ||
 		(typeof document !== "undefined" && document.hidden)
@@ -83,8 +83,9 @@ function afterPreviewFrame(): Promise<void> {
 	return new Promise((resolve) => {
 		const frame = requestAnimationFrame(() => {
 			clearTimeout(timeout);
-			// Run in a task after the render callbacks for this frame.
-			setTimeout(resolve, 0);
+			// Sign baking waits for preview render callbacks. Uploads resume in this frame.
+			if (stage === "preview") setTimeout(resolve, 0);
+			else resolve();
 		});
 		// A tab can stop receiving frames while a build is waiting here.
 		const timeout = setTimeout(() => {
@@ -1077,7 +1078,7 @@ export class SchematicObject extends EventEmitter {
 							this.schematicRenderer.eventEmitter?.emit("meshesPreview", { schematicId: this.id });
 						}
 						this.schematicRenderer.invalidate?.();
-						await afterPreviewFrame();
+						await waitForFrame("preview");
 					},
 					isCancelled: () => this.disposed,
 				});
@@ -2672,7 +2673,7 @@ export class SchematicObject extends EventEmitter {
 		// frame meant hundreds of full renders on big builds (12s+); grow the batch while
 		// frames stay cheap and shrink it when an upload frame runs long.
 		let perFrame = 2;
-		for (let i = 0; i < batchedMeshes.length; ) {
+		for (let i = 0; i < batchedMeshes.length && !this.disposed; ) {
 			const end = Math.min(i + perFrame, batchedMeshes.length);
 			for (; i < end; i++) this.group.add(batchedMeshes[i]);
 			const t0 = performance.now();
@@ -2680,9 +2681,7 @@ export class SchematicObject extends EventEmitter {
 			const frame = performance.now() - t0;
 			perFrame = frame < 12 ? perFrame * 2 : Math.max(1, Math.floor(perFrame / 2));
 			this.reportBuildProgress("Uploading meshes...", 0.9 + (i / batchedMeshes.length) * 0.1);
-			if (i < batchedMeshes.length) {
-				await new Promise<void>((r) => requestAnimationFrame(() => r()));
-			}
+			if (i < batchedMeshes.length) await waitForFrame("upload");
 		}
 
 		this.group.updateMatrixWorld(true);

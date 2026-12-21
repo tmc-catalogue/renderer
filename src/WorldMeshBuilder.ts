@@ -1046,18 +1046,28 @@ export class WorldMeshBuilder {
 		);
 	}
 
-	// Background tabs can suspend animation frames indefinitely. Dispose must
-	// still unwind the build, free completed geometries and release its leases.
+	// A schematic can unload without disposing the shared builder. Never hold
+	// worker leases indefinitely if the tab stops receiving animation frames.
 	private yieldBetweenBatches(): Promise<void> {
 		if (this.disposed) throw new Error("Mesh builder disposed");
+		if (
+			typeof requestAnimationFrame !== "function" ||
+			(typeof document !== "undefined" && document.hidden)
+		)
+			return Promise.resolve();
 		return new Promise<void>((resolve, reject) => {
-			let timer: ReturnType<typeof setTimeout> | undefined;
+			const resume = () => {
+				this.batchYields.delete(cancel);
+				resolve();
+			};
 			const frame = requestAnimationFrame(() => {
-				timer = setTimeout(() => {
-					this.batchYields.delete(cancel);
-					resolve();
-				}, 0);
+				clearTimeout(timer);
+				timer = setTimeout(resume, 0);
 			});
+			let timer = setTimeout(() => {
+				cancelAnimationFrame(frame);
+				resume();
+			}, 50);
 			const cancel = (reason: Error) => {
 				cancelAnimationFrame(frame);
 				clearTimeout(timer);

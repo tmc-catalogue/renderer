@@ -316,6 +316,38 @@ describe("real multi-region schematics", () => {
 		}
 	});
 
+	it("unloads a partially uploaded batch when the next frame is suspended", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		let frame = 0;
+		const cancel = vi.fn();
+		vi.stubGlobal("requestAnimationFrame", () => ++frame);
+		vi.stubGlobal("cancelAnimationFrame", cancel);
+		try {
+			const schematic = wrapper();
+			schematic.set_block(0, 0, 0, "minecraft:stone");
+			const { renderer } = scene();
+			const meshes = Array.from({ length: 8 }, () => new THREE.Mesh());
+			const releases = meshes.map((mesh) => vi.spyOn(mesh.geometry, "dispose"));
+			const builder: WorldMeshBuilder = renderer.worldMeshBuilder;
+			vi.spyOn(builder, "processChunksBatched").mockResolvedValue(meshes);
+			const object = new SchematicObject(renderer, "partial upload", schematic, { visible: true });
+			objects.push(object);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(object.group.children).toHaveLength(2);
+			const uploadFrame = frame;
+			const unload = object.dispose();
+			await vi.advanceTimersByTimeAsync(50);
+			await unload;
+			expect(frame).toBe(uploadFrame);
+			expect(cancel).toHaveBeenCalledWith(uploadFrame);
+			expect(object.group.children).toHaveLength(0);
+			for (const release of releases) expect(release).toHaveBeenCalledOnce();
+		} finally {
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
 	it("cancels pending batched render completion events when the schematic is disposed", async () => {
 		vi.useFakeTimers();
 		const onComplete = vi.fn();
