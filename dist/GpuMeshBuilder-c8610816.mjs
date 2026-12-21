@@ -440,7 +440,7 @@ class qe {
         T,
         H,
         !1
-      ), { materializeRecordMeshes: y } = await import("./index-41d295ae.mjs").then((o) => o.V);
+      ), { materializeRecordMeshes: y } = await import("./index-3a3a7953.mjs").then((o) => o.V);
       return s ? y(s) : [];
     }
     const e = this.device, i = performance.now(), {
@@ -838,7 +838,7 @@ class qe {
     try {
       const [{ bufs: n, dims: x, counters: U, countersRead: E, outRecDummy: N }, ne] = await Promise.all([
         ve(q),
-        import("./index-41d295ae.mjs").then((r) => r.V)
+        import("./index-3a3a7953.mjs").then((r) => r.V)
       ]), { buildRecordTables: oe, makeRecordMeshes: W, splitRecordMaterialRuns: j } = ne, re = async (r) => {
         const h = await ve(() => {
           const z = i.createCommandEncoder(), L = r(z);

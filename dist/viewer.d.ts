@@ -1,7 +1,12 @@
 import { SchematicRenderer } from "./SchematicRenderer";
+import type { PickedEntity } from "./meshing/EntityPicking";
 import { type ViewMode } from "./viewer/ViewController";
 import { type MaterialItemCount, type MaterialList } from "./viewer/MaterialItems";
 export type { ViewMode };
+export type { PickedEntity };
+export type PickedTarget = (PickedBlock & {
+    kind: "block";
+}) | PickedEntity;
 export type ViewerMode = "auto" | "gpu" | "cpu";
 export type ViewerControls = "orbit" | "fps";
 export interface ViewerStatus {
@@ -41,6 +46,8 @@ export interface SchematicViewerOptions {
     rendererOptions?: Record<string, unknown>;
     /** Show the ground grid under the build (default true). */
     grid?: boolean;
+    /** Show saved entities (default true). Also governs their hitboxes and picking. */
+    entitiesVisible?: boolean;
     /** Show entity hitboxes (default false). */
     entityHitboxes?: boolean;
 }
@@ -124,6 +131,7 @@ export declare class SchematicViewer {
     private materialCache;
     private flySpeedListeners;
     private highlight;
+    private highlightingEntity;
     private blockShapes?;
     private source;
     private observedSource;
@@ -194,6 +202,8 @@ export declare class SchematicViewer {
     onFlySpeedChange(listener: (speed: number) => void): () => void;
     setGridVisible(visible: boolean): void;
     get gridVisible(): boolean;
+    setEntitiesVisible(visible: boolean): void;
+    get entitiesVisible(): boolean;
     setEntityHitboxesVisible(visible: boolean): void;
     get entityHitboxesVisible(): boolean;
     /** Inclusive Y range of the complete schematic. */
@@ -219,7 +229,7 @@ export declare class SchematicViewer {
     private readMaterialCounts;
     /** Block counts of the loaded schematic, most common first (air excluded). */
     getMaterials(): MaterialCount[];
-    /** Inventory items represented by the placed blocks, grouped by item ID. */
+    /** Inventory items represented by placed blocks and entities, grouped by item ID. */
     getMaterialItems(): MaterialItemCount[];
     /** Inventory items and setup requirements for the loaded schematic. */
     getMaterialList(): MaterialList;
@@ -255,18 +265,22 @@ export declare class SchematicViewer {
     /** Property names a block's blockstate uses in the active resource packs. */
     private blockKeys;
     getInfo(): SchematicInfo | null;
-    /**
-     * The block under a viewport point (client coordinates). Steps the view ray through
-     * the block grid, because the GPU path's geometry can't be raycast by three.js.
-     */
+    private viewRay;
+    /** The nearest visible entity or block under a viewport point (client coordinates). */
+    pick(clientX: number, clientY: number): PickedTarget | null;
+    /** Block-only picking for block editing, even when an entity is in front. */
     pickBlock(clientX: number, clientY: number): PickedBlock | null;
+    private traceBlock;
     private describeBlock;
     private readPickedEntity;
+    /** Outline a result from pick(). Results from an earlier view clear the outline. */
+    highlightEntity(entity: PickedEntity | null): void;
     highlightBlock(position: {
         x: number;
         y: number;
         z: number;
     } | null): void;
+    private highlightBox;
     exportAs(format: SchematicFormat): {
         blob: Blob;
         filename: string;

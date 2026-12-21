@@ -220,6 +220,8 @@ export interface SchematicRendererOptions {
      * @default true
      */
     instanceEntities?: boolean;
+    /** Show saved entities and their hitboxes. Defaults to true. */
+    showEntities?: boolean;
     /** Draw white outlines around entity hitboxes. Defaults to false. */
     showEntityHitboxes?: boolean;
     /**

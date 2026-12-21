@@ -11,7 +11,7 @@ export interface MaterialItemCount extends MinecraftDisplay {
     /** Compact inventory breakdown, e.g. "1 sh + 20 st + 41". */
     packing: string;
 }
-/** A setup requirement associated with blocks in the schematic. */
+/** A setup requirement associated with blocks or entities in the schematic. */
 export interface MaterialNote extends MinecraftDisplay {
     id: string;
     count: number;
@@ -36,5 +36,6 @@ export declare function listBlocks(): readonly {
 }[];
 /** True when the bundled metadata lists the block id. */
 export declare function isKnownBlock(id: string): boolean;
+export declare function isKnownItem(id: string): boolean;
 export {};
 //# sourceMappingURL=MaterialItems.d.ts.map

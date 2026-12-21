@@ -6,6 +6,7 @@ export interface FaceMaterialRecipe {
     texturePath: string;
     tint?: [number, number, number];
     lightEmission?: number;
+    shadeAsTop?: boolean;
     isLiquid?: boolean;
     isWater?: boolean;
     isLava?: boolean;

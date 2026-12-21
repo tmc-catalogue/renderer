@@ -41,6 +41,7 @@ export declare class SignRenderer {
     private extractSignText;
     private getSignTexture;
     private cacheTexture;
+    private makeTexture;
     private getBasePixels;
     private imageDataToCanvas;
     private makeCanvas;

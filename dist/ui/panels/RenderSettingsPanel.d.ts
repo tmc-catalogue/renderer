@@ -20,6 +20,7 @@ export interface RenderSettings {
     slicerVisible: boolean;
     showGrid: boolean;
     showAxes: boolean;
+    showEntities: boolean;
     showEntityHitboxes: boolean;
     ambientLightIntensity: number;
     directionalLightIntensity: number;
@@ -34,6 +35,7 @@ export declare class RenderSettingsPanel extends BasePanel {
     private cameraModeSelect;
     private isometricControls;
     private backgroundControls;
+    private entitiesToggle;
     private hitboxesToggle;
     constructor(options: BasePanelOptions);
     private initializeSettingsFromRenderer;
@@ -42,6 +44,8 @@ export declare class RenderSettingsPanel extends BasePanel {
     private createCameraSection;
     private createPostProcessingSection;
     private createSceneSection;
+    private createEntitiesToggle;
+    syncEntities(visible: boolean): void;
     private createHitboxesToggle;
     /** Keep the panel in sync when the viewer API changes visibility. */
     syncEntityHitboxes(visible: boolean): void;

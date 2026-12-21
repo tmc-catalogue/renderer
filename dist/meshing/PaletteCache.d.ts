@@ -6,7 +6,7 @@ import type { ProcessedBlockGeometry } from "../types";
  * load time; geometry plus material recipes replay in a fraction of that.
  * Bump the version whenever model building changes its output.
  */
-export declare const PALETTE_CACHE_VERSION = 2;
+export declare const PALETTE_CACHE_VERSION = 3;
 interface CachedAttribute {
     array: Float32Array | Uint32Array | Uint16Array | Uint8Array | Int16Array | Int8Array;
     itemSize: number;

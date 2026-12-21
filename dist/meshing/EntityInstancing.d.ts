@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { EntityPicking } from "./EntityPicking";
 export interface EntityInstancingStats {
     /** Mesh draws the entities would have taken without instancing. */
     meshesBefore: number;
@@ -22,5 +23,5 @@ export interface EntityInstancingResult {
  * Roots must not be in the scene yet: matrices are taken relative to each root's parent
  * (normally none), which is the schematic group the results are added to.
  */
-export declare function instanceEntityMeshes(roots: THREE.Object3D[], minInstances?: number): EntityInstancingResult;
+export declare function instanceEntityMeshes(roots: THREE.Object3D[], minInstances?: number, picking?: EntityPicking): EntityInstancingResult;
 //# sourceMappingURL=EntityInstancing.d.ts.map

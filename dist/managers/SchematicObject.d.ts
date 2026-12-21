@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { PickedEntity } from "../meshing/EntityPicking";
 import { type EntityInstancingStats } from "../meshing/EntityInstancing";
 import { SchematicWrapper, DefinitionRegionWrapper, SortStrategyWrapper } from "../nucleationExports";
 import { EventEmitter } from "events";
@@ -200,7 +201,14 @@ export declare class SchematicObject extends EventEmitter {
         animations?: THREE.AnimationClip[];
     }): Promise<void>;
     private entityAssets?;
+    private entityObjects;
     private entityHitboxes?;
+    setEntitiesVisible(visible: boolean): void;
+    pickEntity(raycaster: THREE.Raycaster): {
+        entity: PickedEntity;
+        distance: number;
+    } | undefined;
+    entityBounds(entity: PickedEntity): THREE.Box3 | undefined;
     /** Toggle the helper without rebuilding terrain, entity models or their instance buffers. */
     setEntityHitboxesVisible(visible: boolean): void;
     /** Draw counts for the last entity build, when entity instancing ran. */

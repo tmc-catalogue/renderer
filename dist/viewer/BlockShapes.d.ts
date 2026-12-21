@@ -19,6 +19,8 @@ export declare class BlockShapes {
     box(state: string): THREE.Box3;
     /** `ray` is in the cell's local space. */
     hit(state: string, ray: THREE.Ray): boolean;
+    /** Nearest triangle, so entities can be compared to the actual block surface. */
+    distance(state: string, ray: THREE.Ray): number;
 }
 export {};
 //# sourceMappingURL=BlockShapes.d.ts.map

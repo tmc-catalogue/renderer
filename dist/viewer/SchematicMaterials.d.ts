@@ -1,6 +1,7 @@
 import type { SchematicBlocks } from "../meshing/SchematicBlocks";
 import { type MaterialList } from "./MaterialItems";
-export declare function countSchematicMaterials(source: SchematicBlocks): {
+import { type EntityRecord } from "../meshing/EntityData";
+export declare function countSchematicMaterials(source: SchematicBlocks, readEntities: () => EntityRecord[]): {
     blocks: {
         id: string;
         count: number;
