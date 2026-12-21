@@ -122,11 +122,13 @@ type SignRegion = [x: number, y: number, width: number, height: number];
 type RGB = [number, number, number];
 type ResolvedCharacter = { text: string; color: RGB; glyph: SignGlyph | undefined };
 type CanvasText = { text: string; color: RGB; face?: OutlineGlyph };
+type SignCanvas = HTMLCanvasElement | OffscreenCanvas;
+type SignMaps = { map: THREE.Texture; emissiveMap: THREE.Texture | null };
 
 export class SignRenderer {
 	private fonts: SignFont;
 	private basePixelCache = new Map<string, ImageData | null>();
-	private textureCache = new Map<string, THREE.Texture>();
+	private textureCache = new Map<string, SignMaps>();
 	private cacheGeneration = 0;
 	private disposed = false;
 
@@ -137,7 +139,10 @@ export class SignRenderer {
 	/** Sign pixels, fonts and baked canvases all depend on the active resource pack. */
 	public clearCache(): void {
 		this.cacheGeneration++;
-		this.textureCache.forEach((texture) => texture.dispose());
+		for (const { map, emissiveMap } of this.textureCache.values()) {
+			map.dispose();
+			emissiveMap?.dispose();
+		}
 		this.textureCache.clear();
 		this.basePixelCache.clear();
 		this.fonts.dispose();
@@ -211,7 +216,8 @@ export class SignRenderer {
 		}
 
 		const material = new THREE.MeshStandardMaterial({
-			map: texture,
+			...texture,
+			emissive: texture.emissiveMap ? 0xffffff : 0,
 			transparent: false,
 			alphaTest: 0.5,
 			roughness: 1.0,
@@ -265,7 +271,11 @@ export class SignRenderer {
 				if (!(object instanceof THREE.Mesh)) return;
 				const material = object.material as THREE.MeshStandardMaterial;
 				if (material.userData.texturePath?.replace("minecraft:", "") === texturePath) {
-					material.map = texture;
+					material.map = texture.map;
+					if (texture.emissiveMap) {
+						material.emissiveMap = texture.emissiveMap;
+						material.emissive.setHex(0xffffff);
+					}
 					material.needsUpdate = true;
 				}
 			});
@@ -606,7 +616,7 @@ export class SignRenderer {
 		info: SignInfo,
 		front: SignText,
 		back: SignText
-	): Promise<THREE.Texture | null> {
+	): Promise<SignMaps | null> {
 		if (this.disposed) return null;
 		const generation = this.cacheGeneration;
 		const cacheKey = JSON.stringify([info.texturePath, info.isWall, front, back]);
@@ -630,11 +640,20 @@ export class SignRenderer {
 
 	private cacheTexture(
 		key: string,
-		canvas: HTMLCanvasElement | OffscreenCanvas,
+		{ canvas, glow }: { canvas: SignCanvas; glow?: SignCanvas },
 		flipY: boolean
-	): THREE.Texture {
+	): SignMaps {
 		const cached = this.textureCache.get(key);
 		if (cached) return cached;
+		const maps = {
+			map: this.makeTexture(canvas, flipY),
+			emissiveMap: glow ? this.makeTexture(glow, flipY) : null,
+		};
+		this.textureCache.set(key, maps);
+		return maps;
+	}
+
+	private makeTexture(canvas: SignCanvas, flipY: boolean): THREE.Texture {
 		const texture = new THREE.CanvasTexture(canvas as HTMLCanvasElement);
 		texture.flipY = flipY;
 		texture.magFilter = THREE.NearestFilter;
@@ -643,7 +662,6 @@ export class SignRenderer {
 		// Match cubane's block textures: no sRGB decode on sample (gamma is applied in
 		// post-processing). SRGBColorSpace here would render signs darker than blocks.
 		texture.colorSpace = THREE.NoColorSpace;
-		this.textureCache.set(key, texture);
 		return texture;
 	}
 
@@ -709,9 +727,9 @@ export class SignRenderer {
 	private async compositeSignWithText(
 		base: ImageData,
 		sides: (SignText & { region: SignRegion })[]
-	): Promise<HTMLCanvasElement | OffscreenCanvas> {
+	): Promise<{ canvas: SignCanvas; glow?: SignCanvas }> {
 		if (!sides.some(({ lines }) => lines.some((line) => line.length > 0))) {
-			return this.imageDataToCanvas(base);
+			return { canvas: this.imageDataToCanvas(base) };
 		}
 
 		const fonts = this.fonts;
@@ -750,9 +768,16 @@ export class SignRenderer {
 			}
 		}
 
-		const canvas = this.makeCanvas(outW, outH);
-		const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
-		const drawCanvasText: (() => void)[] = [];
+		const makeLayer = (pixels: Uint8ClampedArray<ArrayBuffer>) => {
+			const canvas = this.makeCanvas(outW, outH);
+			const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
+			const draws: (() => void)[] = [];
+			return { canvas, ctx, pixels, draws };
+		};
+		const board = makeLayer(out);
+		const ink = sides.some((s) => s.glowing && s.lines.some((line) => line.length))
+			? makeLayer(new Uint8ClampedArray(out.length))
+			: undefined;
 		const px = outW / SIGN_TEXTURE_SIZE[0];
 
 		for (const {
@@ -760,6 +785,7 @@ export class SignRenderer {
 			glowing,
 			region: [rx, ry, rw, rh],
 		} of textSides) {
+			const { ctx, pixels, draws } = glowing && ink ? ink : board;
 			const left = Math.round(rx * px);
 			const right = Math.min(outW, Math.round((rx + rw) * px));
 			const top = Math.round(ry * px);
@@ -771,15 +797,44 @@ export class SignRenderer {
 				const row: SignRegion = [left, y, right - left, nextY - y];
 				if (row[2] <= 0 || row[3] <= 0) continue;
 				if (browserLine) {
-					drawCanvasText.push(() => this.renderNativeLine(ctx, line, row, glowing));
+					draws.push(() => this.renderNativeLine(ctx, line, row, glowing));
 				} else {
-					this.layoutGlyphLine(ctx, out, outW, characters, row, glowing, scale / 4, drawCanvasText);
+					this.layoutGlyphLine(ctx, pixels, outW, characters, row, glowing, scale / 4, draws);
 				}
 			}
 		}
-		ctx.putImageData(new ImageData(out, outW, outH), 0, 0);
-		for (const draw of drawCanvasText) draw();
-		return canvas;
+		if (ink) {
+			// Cut the glowing text out of the lit board so the glyph colour is added
+			// exactly once, independently of light direction. Only native fonts need
+			// a canvas readback to get their antialiased coverage.
+			let pixels = ink.pixels;
+			if (ink.draws.length) {
+				// The bitmap blitter works in premultiplied RGB. ImageData uses
+				// straight alpha when compositing browser-shaped glyphs over it.
+				for (let i = 0; i < pixels.length; i += 4) {
+					const alpha = pixels[i + 3];
+					if (alpha && alpha < 255)
+						for (let channel = i; channel < i + 3; channel++) pixels[channel] *= 255 / alpha;
+				}
+				ink.ctx.putImageData(new ImageData(pixels, outW, outH), 0, 0);
+				for (const draw of ink.draws) draw();
+				pixels = ink.ctx.getImageData(0, 0, outW, outH).data;
+			}
+			for (let i = 0; i < pixels.length; i += 4) {
+				const coverage = pixels[i + 3] / 255;
+				for (let channel = i; channel < i + 3; channel++) {
+					out[channel] *= 1 - coverage;
+					if (ink.draws.length) pixels[channel] *= coverage;
+				}
+				// The material alpha-tests the board before sampling the emission.
+				out[i + 3] = pixels[i + 3] + out[i + 3] * (1 - coverage);
+				pixels[i + 3] = 255;
+			}
+			ink.ctx.putImageData(new ImageData(pixels, outW, outH), 0, 0);
+		}
+		board.ctx.putImageData(new ImageData(out, outW, outH), 0, 0);
+		for (const draw of board.draws) draw();
+		return { canvas: board.canvas, glow: ink?.canvas };
 	}
 
 	private layoutGlyphLine(
@@ -951,7 +1006,7 @@ export class SignRenderer {
 					const ink = outline ? color[i] : (color[i] * glyph.image.data[src + i]) / 255;
 					pixels[dst + i] = ink * a + pixels[dst + i] * (1 - a);
 				}
-				pixels[dst + 3] = Math.max(alpha, pixels[dst + 3]);
+				pixels[dst + 3] = alpha + pixels[dst + 3] * (1 - a);
 			}
 		}
 	}

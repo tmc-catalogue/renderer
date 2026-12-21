@@ -20,6 +20,7 @@ function atlasKey(mesh: THREE.Mesh, canvas: { width: number; height: number }): 
 		material.side,
 		material.opacity,
 		material.emissiveIntensity,
+		!!material.emissiveMap,
 		material.color?.getHexString(),
 		material.emissive?.getHexString(),
 		map.magFilter,
@@ -97,11 +98,21 @@ function buildAtlas(parts: SignPart[], width: number, height: number, maxCols: n
 	canvas.height = rows * height;
 	const context = canvas.getContext("2d")!;
 	const source = parts[0].mesh.material as THREE.MeshStandardMaterial;
+	const glow = source.emissiveMap ? document.createElement("canvas") : null;
+	if (glow) {
+		glow.width = canvas.width;
+		glow.height = canvas.height;
+	}
+	const glowContext = glow?.getContext("2d");
 	const flipY = source.map!.flipY;
 	const geometries = parts.map(({ root, mesh, canvas: sign }, i) => {
 		const col = i % cols,
 			row = Math.floor(i / cols);
 		context.drawImage(sign, col * width, row * height);
+		if (glowContext) {
+			const emission = (mesh.material as THREE.MeshStandardMaterial).emissiveMap!;
+			glowContext.drawImage(emission.image as CanvasImageSource, col * width, row * height);
+		}
 		root.updateMatrixWorld(true);
 		const geometry = mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
 		const uv = geometry.getAttribute("uv") as THREE.BufferAttribute;
@@ -111,15 +122,22 @@ function buildAtlas(parts: SignPart[], width: number, height: number, maxCols: n
 			uv.setXY(k, (col + uv.getX(k)) / cols, (cellV + uv.getY(k)) / rows);
 		return geometry;
 	});
-	const texture = new THREE.CanvasTexture(canvas);
-	texture.magFilter = source.map!.magFilter;
-	texture.minFilter = source.map!.minFilter;
-	texture.generateMipmaps = false;
-	texture.colorSpace = source.map!.colorSpace;
-	texture.flipY = flipY;
+	const atlasTexture = (image: HTMLCanvasElement) => {
+		const texture = new THREE.CanvasTexture(image);
+		texture.magFilter = source.map!.magFilter;
+		texture.minFilter = source.map!.minFilter;
+		texture.generateMipmaps = false;
+		texture.colorSpace = source.map!.colorSpace;
+		texture.flipY = flipY;
+		return texture;
+	};
 	const material = source.clone();
-	material.map = texture;
-	material.addEventListener("dispose", () => texture.dispose());
+	material.map = atlasTexture(canvas);
+	material.emissiveMap = glow && atlasTexture(glow);
+	material.addEventListener("dispose", () => {
+		material.map?.dispose();
+		material.emissiveMap?.dispose();
+	});
 	const merged = mergeGeometries(geometries)!;
 	geometries.forEach((geometry) => geometry.dispose());
 	// The sign renderer caches text textures across signs and loads; the source

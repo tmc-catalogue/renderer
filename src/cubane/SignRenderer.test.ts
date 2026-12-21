@@ -4,15 +4,18 @@ import * as THREE from "three";
 import { AssetLoader } from "./AssetLoader";
 import { Cubane } from "./Cubane";
 import { SignRenderer } from "./SignRenderer";
+import { atlasSigns } from "../meshing/SignAtlas";
 
 const canvases = new WeakMap<object, ImageData>();
 const fillText =
 	vi.fn<(text: string, x: number, y: number, color: string, direction: string) => void>();
 const strokeText = vi.fn();
+const drawImage = vi.fn();
 const rect = vi.fn();
 beforeEach(() => {
 	fillText.mockClear();
 	strokeText.mockClear();
+	drawImage.mockClear();
 	rect.mockClear();
 	vi.stubGlobal(
 		"ImageData",
@@ -29,6 +32,8 @@ beforeEach(() => {
 		.mockImplementation(function (this: HTMLCanvasElement) {
 			const context = {
 				putImageData: (pixels: ImageData) => canvases.set(this, pixels),
+				getImageData: () => canvases.get(this),
+				drawImage,
 				measureText: (text: string) => ({
 					width: [...text].length * 6,
 					actualBoundingBoxLeft: 0,
@@ -66,10 +71,10 @@ function pixels(red: number, width = 64, height = 32): ImageData {
 	}
 	return new ImageData(data, width, height);
 }
-function map(root: THREE.Object3D | null): THREE.Texture {
+function map(root: THREE.Object3D | null, key: "map" | "emissiveMap" = "map"): THREE.Texture {
 	let texture: THREE.Texture | null = null;
 	root?.traverse((part) => {
-		if (part instanceof THREE.Mesh) texture = (part.material as THREE.MeshStandardMaterial).map;
+		if (part instanceof THREE.Mesh) texture = (part.material as THREE.MeshStandardMaterial)[key];
 	});
 	if (!texture) throw new Error("Sign has no texture");
 	return texture;
@@ -118,6 +123,73 @@ function fixture(modern = false) {
 }
 
 describe("sign pack invalidation", () => {
+	it.each([false, true])("emits only the glowing side on modern=%s signs", async (modern) => {
+		const { signs } = fixture(modern);
+		const root = await signs.buildSignMesh(
+			"oak_sign",
+			{},
+			{
+				front_text: { messages: ["A"], color: "white", has_glowing_text: 1 },
+				back_text: { messages: ["B"], color: "red" },
+			}
+		);
+		const light = map(root, "emissiveMap");
+		const board = map(root);
+		const white = ink(light, [255, 255, 255]);
+		expect(white.length).toBeGreaterThan(0);
+		expect(ink(board, [102, 0, 0]).length).toBeGreaterThan(0);
+		expect(ink(light, [102, 0, 0])).toHaveLength(0);
+		const { data, width } = canvases.get(board.image as HTMLCanvasElement)!;
+		for (const [x, y] of white) {
+			const offset = (x + y * width) * 4;
+			expect([...data.slice(offset, offset + 4)]).toEqual([0, 0, 0, 255]);
+		}
+		const dispose = vi.spyOn(light, "dispose");
+		signs.clearCache();
+		expect(dispose).toHaveBeenCalledOnce();
+	});
+
+	it("keeps glowing glyphs visible on a resource pack's transparent board", async () => {
+		const { signs, read } = fixture();
+		const transparent = new ImageData(new Uint8ClampedArray(64 * 32 * 4), 64, 32);
+		read.mockResolvedValueOnce(transparent);
+		const sign = await signs.buildSignMesh(
+			"oak_sign",
+			{},
+			{
+				front_text: { messages: ["A"], color: "white", has_glowing_text: 1 },
+			}
+		);
+		const white = ink(map(sign, "emissiveMap"), [255, 255, 255]);
+		expect(white.length).toBeGreaterThan(0);
+		const { data, width } = canvases.get(map(sign).image as HTMLCanvasElement)!;
+		expect(data[3]).toBe(0);
+		for (const [x, y] of white) expect(data[(x + y * width) * 4 + 3]).toBe(255);
+		signs.dispose();
+	});
+
+	it("packs the text emission maps in the same cells as their boards", async () => {
+		const { signs } = fixture();
+		const make = (text: string) =>
+			signs.buildSignMesh("oak_sign", {}, { GlowingText: 1, Color: "white", Text1: text });
+		const first = (await make("A"))!;
+		const second = (await make("B"))!;
+		const [mesh] = atlasSigns([first, second]);
+		const light = map(mesh, "emissiveMap");
+		expect(light).not.toBe(map(first, "emissiveMap"));
+		const width = (map(first).image as HTMLCanvasElement).width;
+		expect((light.image as HTMLCanvasElement).width).toBe(width * 2);
+		expect(drawImage.mock.calls).toEqual([
+			[map(first).image, 0, 0],
+			[map(first, "emissiveMap").image, 0, 0],
+			[map(second).image, width, 0],
+			[map(second, "emissiveMap").image, width, 0],
+		]);
+		const dispose = vi.spyOn(light, "dispose");
+		(mesh as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>).material.dispose();
+		expect(dispose).toHaveBeenCalledOnce();
+		signs.dispose();
+	});
 	it.each([false, true])(
 		"refreshes %s modern sign pixels and fonts and disposes old canvases",
 		async (modern) => {
@@ -329,24 +401,23 @@ describe("sign text rendering", () => {
 
 	it("clips overflowing bitmap text and its glow without resuming at a later color run", async () => {
 		const { signs } = fixture();
-		const texture = map(
-			await signs.buildSignMesh(
-				"oak_hanging_sign",
-				{},
-				{
-					front_text: {
-						messages: [{ text: "X".repeat(40), extra: [{ text: "!", color: "#ff0000" }] }],
-						has_glowing_text: true,
-					},
-				}
-			)
+		const sign = await signs.buildSignMesh(
+			"oak_hanging_sign",
+			{},
+			{
+				front_text: {
+					messages: [{ text: "X".repeat(40), extra: [{ text: "!", color: "#ff0000" }] }],
+					has_glowing_text: true,
+				},
+			}
 		);
+		const texture = map(sign);
 		const black = ink(texture, [0, 0, 0]);
-		const glow = ink(texture, [240, 235, 204]);
+		const glow = ink(map(sign, "emissiveMap"), [240, 235, 204]);
 		expect(black.length).toBeGreaterThan(0);
 		expect(glow.length).toBeGreaterThan(0);
 		expect([...black, ...glow].every(([x, y]) => x >= 8 && x < 64 && y >= 56 && y < 66)).toBe(true);
-		expect(ink(texture, [255, 0, 0])).toEqual([]);
+		expect(ink(map(sign, "emissiveMap"), [255, 0, 0])).toEqual([]);
 		signs.dispose();
 	});
 
