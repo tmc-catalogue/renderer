@@ -1293,11 +1293,11 @@ export class AssetLoader {
 		// whole down to level 4 (16px -> 1px) and keeps a gap of 16 >> level texels.
 		// Sampling stops at ATLAS_MIP_CAP (level 3: 2x2 tiles, 2px gaps); levels 1-4
 		// are still built per tile so the chain stays sensible below it.
-		const src = atlas
+		// getImageData already returns an independent snapshot. Only write to the next level.
+		let cur = atlas
 			.getContext("2d", { willReadFrequently: true })!
 			.getImageData(0, 0, atlas.width, atlas.height).data;
 		const W = atlas.width;
-		let cur = new Uint8ClampedArray(src); // RGBA of the previous level, atlas-size independent indexing below
 		let curW = W;
 		for (let lev = 1; lev <= 4; lev++) {
 			const size = W >> lev;
@@ -1318,38 +1318,37 @@ export class AssetLoader {
 					dh = Math.max(1, Math.round(t.height * size));
 				rects.push({ x: dx0, y: dy0, width: dw, height: dh });
 				for (let dy = 0; dy < dh; dy++) {
+					// Clamp both rows and columns of the 2x2 sample inside the tile.
+					const sy0 = Math.min(th - 1, Math.floor((dy * th) / dh));
+					const sy1 = Math.min(th - 1, sy0 + 1);
+					const top = ((ty0 + sy0) * curW + tx0) * 4;
+					const bottom = ((ty0 + sy1) * curW + tx0) * 4;
 					for (let dx = 0; dx < dw; dx++) {
-						// source 2x2 (clamped inside the tile) — alpha-weighted rgb, max alpha
 						const sx0 = Math.min(tw - 1, Math.floor((dx * tw) / dw));
-						const sy0 = Math.min(th - 1, Math.floor((dy * th) / dh));
-						const sx1 = Math.min(tw - 1, sx0 + 1),
-							sy1 = Math.min(th - 1, sy0 + 1);
+						const sx1 = Math.min(tw - 1, sx0 + 1);
 						let r = 0,
 							g = 0,
 							b = 0,
-							wsum = 0,
-							a = 0;
-						for (const [sx, sy] of [
-							[sx0, sy0],
-							[sx1, sy0],
-							[sx0, sy1],
-							[sx1, sy1],
-						] as const) {
-							const o = ((ty0 + sy) * curW + tx0 + sx) * 4;
-							const av = cur[o + 3];
-							r += cur[o] * av;
-							g += cur[o + 1] * av;
-							b += cur[o + 2] * av;
-							wsum += av;
-							if (av > a) a = av;
+							weight = 0,
+							alpha = 0;
+						// Visit the four samples in row order without allocating coordinate pairs.
+						for (let sample = 0; sample < 4; sample++) {
+							const row = sample < 2 ? top : bottom;
+							const offset = row + (sample & 1 ? sx1 : sx0) * 4;
+							const a = cur[offset + 3];
+							r += cur[offset] * a;
+							g += cur[offset + 1] * a;
+							b += cur[offset + 2] * a;
+							weight += a;
+							if (a > alpha) alpha = a;
 						}
-						const o2 = ((dy0 + dy) * size + dx0 + dx) * 4;
-						if (wsum > 0) {
-							next[o2] = r / wsum;
-							next[o2 + 1] = g / wsum;
-							next[o2 + 2] = b / wsum;
+						const out = ((dy0 + dy) * size + dx0 + dx) * 4;
+						if (weight > 0) {
+							next[out] = r / weight;
+							next[out + 1] = g / weight;
+							next[out + 2] = b / weight;
 						}
-						next[o2 + 3] = a;
+						next[out + 3] = alpha;
 					}
 				}
 			}

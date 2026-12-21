@@ -50,6 +50,16 @@ export interface AtlasCache {
 	textureCount: number;
 }
 
+// In priority order for equally good layouts.
+const PACKING_STRATEGIES: Record<string, (a: TextureInfo, b: TextureInfo) => number> = {
+	"largest-first": (a, b) =>
+		Math.max(b.width, b.height) - Math.max(a.width, a.height) || b.area - a.area,
+	"area-first": (a, b) => b.area - a.area,
+	"height-first": (a, b) => b.height - a.height || b.width - a.width,
+	"width-first": (a, b) => b.width - a.width || b.height - a.height,
+	"perimeter-first": (a, b) => b.width + b.height - (a.width + a.height),
+};
+
 export class AtlasBuilder {
 	private atlasSize: number;
 	private padding: number;
@@ -114,7 +124,7 @@ export class AtlasBuilder {
 		}
 
 		// Build new atlas
-		const result = await this.buildNewAtlas(textures);
+		const result = this.buildNewAtlas(textures);
 
 		// Save to cache if cache key provided (don't await - do it in background)
 		if (cacheKey) {
@@ -178,11 +188,13 @@ export class AtlasBuilder {
 				canvas.height = cacheData.height;
 				const ctx = canvas.getContext("2d")!;
 
-				const imageData = new ImageData(
-					new Uint8ClampedArray(cacheData.imageData),
-					cacheData.width,
-					cacheData.height
-				);
+				// ImageData needs an unshared buffer. Reuse the cached view's exact byte range.
+				const pixels = cacheData.imageData;
+				const data =
+					pixels.buffer instanceof ArrayBuffer
+						? new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.length)
+						: new Uint8ClampedArray(pixels);
+				const imageData = new ImageData(data, cacheData.width, cacheData.height);
 				ctx.putImageData(imageData, 0, 0);
 
 				// Reconstruct UV map
@@ -371,13 +383,11 @@ export class AtlasBuilder {
 	 * Build a new atlas (original logic)
 	 * Supports both HTMLImageElement and ImageBitmap for flexibility
 	 */
-	private async buildNewAtlas(
-		textures: { path: string; image: HTMLImageElement | ImageBitmap }[]
-	): Promise<{
+	private buildNewAtlas(textures: { path: string; image: HTMLImageElement | ImageBitmap }[]): {
 		atlas: HTMLCanvasElement;
 		uvMap: Map<string, { u: number; v: number; width: number; height: number }>;
 		packingEfficiency: number;
-	}> {
+	} {
 		// Prepare texture info with dimensions
 		const textureInfos: TextureInfo[] = textures.map(({ path, image }) => ({
 			path,
@@ -387,19 +397,20 @@ export class AtlasBuilder {
 			area: image.width * image.height,
 		}));
 
-		// Sort textures for packing
-		const sortedTextures = this.sortTexturesForPacking(textureInfos);
-
+		// Sort only the strategies we need, reusing their orders if the atlas grows.
+		const sortedTextures: Record<string, TextureInfo[]> = {};
 		let bestResult: { strategy: string; packedTextures: PackedTexture[]; efficiency: number };
 		for (;;) {
-			// Try different packing strategies and pick the best one
-			const packingResults = await Promise.all([
-				this.packWithStrategy(sortedTextures, "largest-first"),
-				this.packWithStrategy(sortedTextures, "area-first"),
-				this.packWithStrategy(sortedTextures, "height-first"),
-				this.packWithStrategy(sortedTextures, "width-first"),
-				this.packWithStrategy(sortedTextures, "perimeter-first"),
-			]);
+			const packingResults = [];
+			for (const [strategy, compare] of Object.entries(PACKING_STRATEGIES)) {
+				const sorted = (sortedTextures[strategy] ??= [...textureInfos].sort(compare));
+				const packedTextures = this.packTextures(sorted);
+				const efficiency = this.calculatePackingEfficiency(packedTextures);
+				packingResults.push({ strategy, packedTextures, efficiency });
+
+				// Complete layouts have identical area. The first wins every tie.
+				if (packedTextures.length === textures.length) break;
+			}
 
 			// Select the best packing result: every texture placed first, then efficiency
 			bestResult = packingResults.reduce((best, current) =>
@@ -533,47 +544,6 @@ export class AtlasBuilder {
 		return results;
 	}
 
-	// Rest of the original methods remain the same...
-	private sortTexturesForPacking(textures: TextureInfo[]): Record<string, TextureInfo[]> {
-		return {
-			"largest-first": [...textures].sort((a, b) => {
-				const aMax = Math.max(a.width, a.height);
-				const bMax = Math.max(b.width, b.height);
-				if (bMax !== aMax) return bMax - aMax;
-				return b.area - a.area;
-			}),
-			"area-first": [...textures].sort((a, b) => b.area - a.area),
-			"height-first": [...textures].sort((a, b) => {
-				if (b.height !== a.height) return b.height - a.height;
-				return b.width - a.width;
-			}),
-			"width-first": [...textures].sort((a, b) => {
-				if (b.width !== a.width) return b.width - a.width;
-				return b.height - a.height;
-			}),
-			"perimeter-first": [...textures].sort((a, b) => b.width + b.height - (a.width + a.height)),
-		};
-	}
-
-	private async packWithStrategy(
-		sortedTextures: Record<string, TextureInfo[]>,
-		strategy: string
-	): Promise<{
-		strategy: string;
-		packedTextures: PackedTexture[];
-		efficiency: number;
-	}> {
-		const textures = sortedTextures[strategy];
-		const packedTextures = this.packTextures(textures);
-		const efficiency = this.calculatePackingEfficiency(packedTextures);
-
-		return {
-			strategy,
-			packedTextures,
-			efficiency,
-		};
-	}
-
 	private packTextures(textures: TextureInfo[]): PackedTexture[] {
 		const origin = this.origin;
 		const root: AtlasNode = {
@@ -610,13 +580,10 @@ export class AtlasBuilder {
 	}
 
 	private findNode(root: AtlasNode, width: number, height: number): AtlasNode | null {
-		if (root.used) {
-			return this.findNode(root.right!, width, height) || this.findNode(root.down!, width, height);
-		} else if (width <= root.width && height <= root.height) {
-			return root;
-		} else {
-			return null;
-		}
+		// Both children lie inside this rectangle, so reject the whole subtree at once.
+		if (width > root.width || height > root.height) return null;
+		if (!root.used) return root;
+		return this.findNode(root.right!, width, height) || this.findNode(root.down!, width, height);
 	}
 
 	private splitNode(node: AtlasNode, width: number, height: number): AtlasNode {

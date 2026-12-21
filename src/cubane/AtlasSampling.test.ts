@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
+import { AssetLoader } from "./AssetLoader";
 import { AtlasBuilder, extrudeTileGutters } from "./AtlasBuilder";
 import {
 	ATLAS_ALIGN,
@@ -69,19 +70,151 @@ describe("atlas layout", () => {
 			[17, 0],
 		]);
 	});
+});
+
+describe("atlas construction", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	it.each([
+		{
+			name: "stops at the first complete layout",
+			sizes: [
+				[1, 7],
+				[2, 4],
+				[2, 1],
+			],
+			attempts: 1,
+			positions: [
+				[0, 0, 0],
+				[1, 1, 0],
+				[2, 3, 0],
+			],
+			area: 17,
+		},
+		{
+			name: "keeps area-first when height-first could also fit every tile",
+			sizes: [
+				[7, 1],
+				[7, 5],
+				[2, 2],
+				[3, 1],
+			],
+			attempts: 2,
+			positions: [
+				[1, 0, 0],
+				[0, 0, 5],
+				[2, 0, 6],
+				[3, 2, 6],
+			],
+			area: 49,
+		},
+		{
+			// Largest-first covers 51 pixels with 2 tiles. Width-first covers 33 with 3.
+			name: "prefers count then area when no layout fits",
+			sizes: [
+				[1, 3],
+				[5, 6],
+				[6, 3],
+				[6, 2],
+				[3, 7],
+			],
+			attempts: 5,
+			positions: [
+				[1, 0, 0],
+				[3, 0, 6],
+				[0, 5, 0],
+			],
+			area: 45,
+		},
+	])("$name", async ({ sizes, attempts, positions, area }) => {
+		vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+			clearRect: vi.fn(),
+			drawImage: vi.fn(),
+		} as any);
+		const builder = new AtlasBuilder(8, 0);
+		const attemptsSpy = vi.spyOn(builder as any, "packTextures");
+		const result = await builder.buildAtlas(
+			sizes.map(([width, height], i) => ({
+				path: String(i),
+				image: { width, height } as HTMLImageElement,
+			}))
+		);
+		expect(attemptsSpy).toHaveBeenCalledTimes(attempts);
+		expect(Array.from(result.uvMap, ([path, uv]) => [Number(path), uv.u * 8, uv.v * 8])).toEqual(
+			positions
+		);
+		expect(result.packingEfficiency).toBe((area / 64) * 100);
+	});
 
 	it("grows the atlas when the padded tiles don't fit", async () => {
-		const many = Array.from({ length: 20 }, (_, i) => tex(`t${i}`, 16, 16));
-		const builder = new AtlasBuilder(64, ATLAS_PADDING, ATLAS_ALIGN, 256) as unknown as {
-			atlasSize: number;
-			buildNewAtlas(t: unknown[]): Promise<{ uvMap: Map<string, unknown> }>;
-			createAtlasCanvas(p: Packed[]): unknown;
-		};
-		builder.createAtlasCanvas = () => ({ canvas: {}, uvMap: new Map() });
-		await builder.buildNewAtlas(
-			many.map(({ path, width, height }) => ({ path, image: { width, height } }))
+		const builder = new AtlasBuilder(64, ATLAS_PADDING, ATLAS_ALIGN, 256);
+		const create = vi
+			.spyOn(builder as any, "createAtlasCanvas")
+			.mockReturnValue({ canvas: {}, uvMap: new Map() });
+		await builder.buildAtlas(
+			Array.from({ length: 20 }, (_, i) => ({
+				path: String(i),
+				image: { width: 16, height: 16 } as HTMLImageElement,
+			}))
 		);
-		expect(builder.atlasSize).toBe(256);
+		expect(create.mock.calls[0][0]).toHaveLength(20);
+		expect(builder["atlasSize"]).toBe(256);
+	});
+
+	it("keeps alpha-weighted colour, maximum alpha and clamped edges through four mip levels", () => {
+		const atlas = document.createElement("canvas");
+		atlas.width = atlas.height = 64;
+		const data = new Uint8ClampedArray(64 * 64 * 4).fill(255);
+		const put = (x: number, y: number, rgba: number[]) => data.set(rgba, (y * 64 + x) * 4);
+		put(16, 16, [200, 0, 0, 128]);
+		put(17, 16, [0, 240, 0, 64]);
+		put(16, 17, [255, 255, 255, 0]);
+		put(17, 17, [0, 0, 200, 64]);
+		const single = [30, 50, 70, 90];
+		put(48, 16, single);
+		const original = data.slice();
+		const levels: ImageData[] = [];
+		vi.stubGlobal(
+			"ImageData",
+			class {
+				constructor(
+					readonly data: Uint8ClampedArray,
+					readonly width: number
+				) {}
+			}
+		);
+		vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+			getImageData: () => ({ data }),
+			putImageData: (image: ImageData) => levels.push(image),
+			drawImage: vi.fn(),
+		} as any);
+		const loader = new AssetLoader(false);
+		const texture = new THREE.CanvasTexture(atlas);
+		loader["configureAtlasMips"](
+			texture,
+			atlas,
+			new Map([
+				["mix", { u: 16 / 64, v: 16 / 64, width: 2 / 64, height: 2 / 64 }],
+				["single", { u: 48 / 64, v: 16 / 64, width: 1 / 64, height: 1 / 64 }],
+			])
+		);
+		expect(data).toEqual(original);
+		expect(levels.map((level) => level.width)).toEqual([32, 16, 8, 4]);
+		for (const level of levels) {
+			const x = level.width / 4;
+			const pixel = (col: number) => {
+				const offset = (x * level.width + col) * 4;
+				return Array.from(level.data.subarray(offset, offset + 4));
+			};
+			expect(pixel(x)).toEqual([100, 60, 50, 128]);
+			expect(pixel(x + 1)).toEqual([100, 60, 50, 128]); // first tile owns the shared gap at level 4
+			expect(pixel(3 * x)).toEqual(single);
+		}
+		texture.dispose();
+		loader.dispose();
 	});
 });
 
