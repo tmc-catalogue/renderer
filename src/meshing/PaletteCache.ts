@@ -7,7 +7,7 @@ import type { ProcessedBlockGeometry } from "../types";
  * load time; geometry plus material recipes replay in a fraction of that.
  * Bump the version whenever model building changes its output.
  */
-export const PALETTE_CACHE_VERSION = 2;
+export const PALETTE_CACHE_VERSION = 3;
 const DB_NAME = "SchematicPaletteCache";
 const STORE = "states";
 const META = "meta";

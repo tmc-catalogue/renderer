@@ -17,6 +17,7 @@ export interface FaceMaterialRecipe {
 	texturePath: string;
 	tint?: [number, number, number];
 	lightEmission?: number;
+	shadeAsTop?: boolean;
 	isLiquid?: boolean;
 	isWater?: boolean;
 	isLava?: boolean;
@@ -464,6 +465,7 @@ export class BlockMeshBuilder {
 			const faceData = {
 				...this.withDefaultUV(sourceFace, element, direction),
 				light_emission: element.light_emission,
+				shade_direction_override: element.shade_direction_override,
 			};
 
 			// Get material (same as before)
@@ -1038,6 +1040,7 @@ export class BlockMeshBuilder {
 			const faceData = {
 				...this.withDefaultUV(sourceFace, element, direction),
 				light_emission: element.light_emission,
+				shade_direction_override: element.shade_direction_override,
 			};
 
 			// Create the face geometry (reuse existing logic)
@@ -1193,7 +1196,7 @@ export class BlockMeshBuilder {
 			? JSON.stringify(blockData.properties) // Consider sorted stringify for consistency
 			: "none";
 
-		return `${texturePath}_dir:${direction}_tint:${tintIndex}_cull:${cullFace}_block:${blockId}_props:${props}_biome:${biome}_emission:${faceData.light_emission ?? 0}`;
+		return `${texturePath}_dir:${direction}_tint:${tintIndex}_cull:${cullFace}_block:${blockId}_props:${props}_biome:${biome}_emission:${faceData.light_emission ?? 0}_shade:${faceData.shade_direction_override ?? ""}`;
 	}
 
 	/**
@@ -1217,6 +1220,14 @@ export class BlockMeshBuilder {
 
 		// Clone the material to avoid modifying the cached version
 		const clonedMaterial = material.clone();
+		// The pack shades lit redstone components as top faces even on the sides
+		// of a torch. Use the tinted map at unit brightness on both backends,
+		// retaining the physical normals used for face culling and placement.
+		if (recipe.shadeAsTop && clonedMaterial instanceof THREE.MeshStandardMaterial) {
+			clonedMaterial.emissiveMap = clonedMaterial.map;
+			clonedMaterial.emissive.copy(clonedMaterial.color);
+			clonedMaterial.color.setHex(0);
+		}
 		carryAtlasSampling(material, clonedMaterial);
 		clonedMaterial.side = recipe.side;
 
@@ -1322,6 +1333,11 @@ export class BlockMeshBuilder {
 				texturePath,
 				tint: tint ? [tint.r, tint.g, tint.b] : undefined,
 				lightEmission: faceData.light_emission,
+				shadeAsTop:
+					faceData.shade_direction_override === "up" &&
+					!faceData.light_emission &&
+					blockData?.namespace === "minecraft" &&
+					/^(redstone_wire|redstone_(wall_)?torch|repeater|comparator)$/.test(blockData.name),
 				isLiquid,
 				isWater,
 				isLava,

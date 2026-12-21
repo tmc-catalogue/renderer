@@ -112,11 +112,11 @@ export class TintManager {
 
 	// Specific tint calculators
 	private getRedstoneTint(power: string): THREE.Color {
-		const powerLevel = parseInt(power, 10);
-		// Calculate brightness based on power level (0-15)
-		// Minimum brightness at power 0 (darker red)
-		const brightness = 0.3 + (powerLevel / 15) * 0.7;
-		return new THREE.Color(brightness, 0.0, 0.0);
+		const level = THREE.MathUtils.clamp(parseInt(power, 10) || 0, 0, 15) / 15;
+		// Java's wire tint jumps when powered and warms at high signal strengths.
+		const red = level === 0 ? 0.3 : 0.4 + 0.6 * level;
+		const green = Math.max(0, 0.7 * level * level - 0.5);
+		return new THREE.Color(red, green, 0);
 	}
 
 	/**

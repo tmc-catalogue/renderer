@@ -56,6 +56,7 @@ export interface BlockModel {
 
 export interface BlockModelElement {
 	light_emission?: number;
+	shade_direction_override?: string;
 	from: [number, number, number];
 	to: [number, number, number];
 	rotation?: {
