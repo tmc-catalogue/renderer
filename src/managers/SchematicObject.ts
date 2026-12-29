@@ -1117,6 +1117,7 @@ export class SchematicObject extends EventEmitter {
 					this.entityAssets = new SchematicEntities({
 						block: (state) => this.worldMeshBuilder.getBlockModel(state),
 						texture: (path) => this.schematicRenderer.cubane.getAssetLoader().getTexture(path),
+						item: (id) => this.schematicRenderer.cubane.getItemMesh(id),
 					});
 					const built = await this.entityAssets.build(
 						records,

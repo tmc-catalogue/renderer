@@ -325,6 +325,25 @@ describe("schematic entities", () => {
 		const rider = vehicle.children.find((child) => child.userData.entityId)!;
 		expect(held(rider).distanceTo(rest)).toBeGreaterThan(0.2);
 	});
+	it("uses the item's own model in frames at half size", async () => {
+		const { assets } = setup();
+		const item = vi.fn(async () => new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5)));
+		const builder = new SchematicEntities({ ...assets, item });
+		const [root] = await builder.build(
+			[
+				{
+					id: "item_frame",
+					position: [0.5, 0.5, 0.5],
+					nbt: { Facing: 3, Invisible: 1, Item: { id: "minecraft:stone" } },
+				},
+			],
+			bounds,
+			active
+		);
+		expect(item).toHaveBeenCalledWith("stone");
+		const size = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3());
+		expect(size.toArray().map((n) => +n.toFixed(4))).toEqual([0.25, 0.25, 0.25]);
+	});
 	it("resolves bundled mob models, baby variants and custom geometry", () => {
 		const ids = Object.keys(metadata.items)
 			.filter((k) => k.endsWith("_spawn_egg"))

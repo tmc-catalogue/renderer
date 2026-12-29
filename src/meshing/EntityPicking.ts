@@ -52,6 +52,7 @@ export class EntityPicking {
 	private owners = new WeakMap<THREE.Object3D, PickedEntity>();
 	private batches = new WeakMap<THREE.InstancedMesh, (PickedEntity | undefined)[]>();
 	private bounds = new WeakMap<PickedEntity, THREE.Box3>();
+	private hitboxes = new WeakMap<PickedEntity, THREE.Box3>();
 
 	register(root: THREE.Group, nbt: PickedEntity["nbt"]) {
 		this.owners.set(root, {
@@ -60,6 +61,11 @@ export class EntityPicking {
 			position: { x: 0, y: 0, z: 0 },
 			nbt,
 		});
+	}
+
+	setHitbox(root: THREE.Object3D, box: THREE.Box3) {
+		const entity = this.owners.get(root);
+		if (entity) this.hitboxes.set(entity, box);
 	}
 
 	/** Record the transformed model bounds in schematic space before instancing. */
@@ -119,6 +125,6 @@ export class EntityPicking {
 	}
 
 	box(entity: PickedEntity) {
-		return this.bounds.get(entity);
+		return this.hitboxes.get(entity) ?? this.bounds.get(entity);
 	}
 }

@@ -80,6 +80,10 @@ export class BlockShapes {
 		this.pending.clear();
 	}
 
+	has(state: string): boolean {
+		return this.shapes.has(state);
+	}
+
 	box(state: string): THREE.Box3 {
 		return this.shapes.get(state)?.box ?? FULL_BOX;
 	}

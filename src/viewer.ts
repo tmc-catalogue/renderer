@@ -38,6 +38,9 @@ export type { ViewMode };
 export type { PickedEntity };
 export type PickedTarget = (PickedBlock & { kind: "block" }) | PickedEntity;
 
+const ENTITY_HIGHLIGHT = 0xffd54a;
+const HIGHLIGHT_SIZE = 1.004;
+
 export type ViewerMode = "auto" | "gpu" | "cpu";
 export type ViewerControls = "orbit" | "fps";
 
@@ -203,6 +206,7 @@ export class SchematicViewer {
 	private flySpeedListeners = new Set<(speed: number) => void>();
 	private highlight: THREE.LineSegments | null = null;
 	private highlightingEntity = false;
+	private highlightRequest = 0;
 	private blockShapes?: BlockShapes;
 	private source: any = null;
 	private observedSource: any = null;
@@ -585,7 +589,7 @@ export class SchematicViewer {
 
 	private get shapes(): BlockShapes {
 		return (this.blockShapes ??= new BlockShapes((state) =>
-			(this.renderer as any).cubane.getBlockMesh(state, "plains", true)
+			(this.renderer as any).cubane.getBlockMesh(state, "plains", true, {})
 		));
 	}
 
@@ -1296,11 +1300,13 @@ export class SchematicViewer {
 	highlightEntity(entity: PickedEntity | null): void {
 		const bounds =
 			entity && this.entitiesVisible ? this.displayedSchematic?.entityBounds(entity) : null;
+		this.highlightRequest++;
 		this.highlightingEntity = !!bounds;
-		this.highlightBox(bounds);
+		this.highlightBox(bounds, ENTITY_HIGHLIGHT, 1 / HIGHLIGHT_SIZE);
 	}
 
 	highlightBlock(position: { x: number; y: number; z: number } | null): void {
+		const request = ++this.highlightRequest;
 		this.highlightingEntity = false;
 		const schematic = this.displayedSchematic;
 		if (!position || !schematic) return this.highlightBox(null);
@@ -1311,6 +1317,12 @@ export class SchematicViewer {
 		const wrapper: SchematicWrapper = schematic.schematicWrapper;
 		const blocks = regionResolver(wrapper);
 		const state = blocks ? blocks.readState(x, y, z) : wrapper.get_block_string(x, y, z);
+		const { shapes } = this;
+		if (state && isPickable(state) && !shapes.has(state))
+			void shapes.prefetch([state]).then(() => {
+				if (request === this.highlightRequest && shapes.has(state))
+					this.highlightBlock({ x, y, z });
+			});
 		this.highlightBox(
 			this.shapes
 				.box(state ?? "")
@@ -1319,12 +1331,14 @@ export class SchematicViewer {
 		);
 	}
 
-	private highlightBox(shape: THREE.Box3 | null): void {
+	private highlightBox(shape: THREE.Box3 | null, color = 0xffffff, scale = 1): void {
 		const renderer = this.renderer as any;
 		const schematic = this.displayedSchematic;
 		if (!renderer || (!shape && !this.highlight)) return;
 		if (!this.highlight) {
-			const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004, 1.004, 1.004));
+			const edges = new THREE.EdgesGeometry(
+				new THREE.BoxGeometry(HIGHLIGHT_SIZE, HIGHLIGHT_SIZE, HIGHLIGHT_SIZE)
+			);
 			this.highlight = new THREE.LineSegments(
 				edges,
 				new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true })
@@ -1334,11 +1348,15 @@ export class SchematicViewer {
 			this.highlight.matrixAutoUpdate = false;
 			renderer.sceneManager.scene.add(this.highlight);
 		}
+		(this.highlight.material as THREE.LineBasicMaterial).color.setHex(color);
 		this.highlight.visible = !!shape && !!schematic;
 		if (shape && schematic) {
 			schematic.group.updateWorldMatrix(true, false);
 			this.highlight.parent?.updateWorldMatrix(true, false);
-			const size = shape.getSize(new THREE.Vector3()).max(new THREE.Vector3(0.02, 0.02, 0.02));
+			const size = shape
+				.getSize(new THREE.Vector3())
+				.max(new THREE.Vector3(0.02, 0.02, 0.02))
+				.multiplyScalar(scale);
 			const center = shape.getCenter(new THREE.Vector3());
 			this.highlight.matrix
 				.compose(center, new THREE.Quaternion(), size)

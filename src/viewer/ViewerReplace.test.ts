@@ -211,6 +211,13 @@ describe("SchematicViewer entity inspection", () => {
 		if (nearest?.kind !== "entity") throw new Error("missing frame");
 		viewer.highlightEntity(nearest);
 		expect((viewer as any).highlight.visible).toBe(true);
+		expect(
+			source
+				.entityBounds(nearest)!
+				.getSize(new THREE.Vector3())
+				.toArray()
+				.map((n: number) => +n.toFixed(5))
+		).toEqual([0.75, 0.75, 0.0625]);
 		expect(pick()?.id).toBe("minecraft:stone");
 		viewer.setEntityHitboxesVisible(true);
 		const instances = source.group.children.filter((child) => child instanceof THREE.InstancedMesh);

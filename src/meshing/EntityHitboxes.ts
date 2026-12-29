@@ -61,14 +61,19 @@ export class EntityHitboxes {
 		this.bounds = new Float32Array(capacity * 6);
 	}
 
-	add(root: THREE.Object3D, id: string, data: Record<string, unknown>) {
+	add(
+		root: THREE.Object3D,
+		id: string,
+		data: Record<string, unknown>,
+		onBox?: (root: THREE.Object3D, box: THREE.Box3) => void
+	) {
 		const position = root.parent ? root.getWorldPosition(new THREE.Vector3()) : root.position;
 		if (Array.isArray(data.Passengers)) {
 			let i = 0;
 			for (const child of root.children) {
 				if (!child.userData.entityId) continue;
 				const rider = data.Passengers[i++];
-				this.add(child, vanillaId(rider.id), rider);
+				this.add(child, vanillaId(rider.id), rider, onBox);
 			}
 		}
 
@@ -124,6 +129,13 @@ export class EntityHitboxes {
 		this.bounds[i++] = x + w / 2;
 		this.bounds[i++] = y + h;
 		this.bounds[i] = z + d / 2;
+		onBox?.(
+			root,
+			new THREE.Box3(
+				new THREE.Vector3(x - w / 2, y, z - d / 2),
+				new THREE.Vector3(x + w / 2, y + h, z + d / 2)
+			)
+		);
 	}
 
 	build() {

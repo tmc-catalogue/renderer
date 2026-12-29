@@ -26,6 +26,14 @@ describe("block shape picking", () => {
 		expect(shapes.box("minecraft:stone_slab[type=bottom]").max.y).toBeCloseTo(0);
 	});
 
+	it("reports whether a shape has loaded", async () => {
+		const shapes = new BlockShapes(async () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 0.1)));
+		expect(shapes.has("minecraft:ladder")).toBe(false);
+		await shapes.prefetch(["minecraft:ladder"]);
+		expect(shapes.has("minecraft:ladder")).toBe(true);
+		expect(shapes.box("minecraft:ladder").max.z).toBeCloseTo(0.05);
+	});
+
 	it("treats a shape it hasn't loaded, or an empty model, as a full cube", async () => {
 		const shapes = new BlockShapes(async () => new THREE.Group());
 		const ray = new THREE.Ray(new THREE.Vector3(-3, 0.4, 0), new THREE.Vector3(1, 0, 0));

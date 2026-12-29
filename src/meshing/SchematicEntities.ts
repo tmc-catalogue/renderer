@@ -21,6 +21,7 @@ import {
 interface Assets {
 	block(state: string): Promise<THREE.Object3D | null>;
 	texture(path: string): Promise<THREE.Texture>;
+	item?(id: string): Promise<THREE.Object3D | null>;
 }
 type Data = Record<string, any>;
 const radians = THREE.MathUtils.degToRad;
@@ -232,9 +233,19 @@ export class SchematicEntities {
 				group.add(frame);
 			} else group.add(...this.framePieces(glow));
 		}
+		const model = map ? null : await this.itemModel(stack);
+		if (model) {
+			const holder = new THREE.Group();
+			holder.add(model);
+			holder.scale.setScalar(0.5);
+			holder.rotation.set(0, Math.PI, (-(data.ItemRotation ?? 0) * Math.PI) / 4, "ZYX");
+			holder.position.z = data.Invisible ? -1 / 32 : 1 / 32;
+			group.add(holder);
+			return;
+		}
 		const icon = await this.item(stack, glow);
 		if (icon) {
-			icon.scale.setScalar(map ? 1 : 0.625);
+			icon.scale.setScalar(map ? 1 : 0.5);
 			icon.position.z = 0.04;
 			icon.rotation.z = (-(data.ItemRotation ?? 0) * Math.PI) / (map ? 2 : 4);
 			group.add(icon);
@@ -248,9 +259,19 @@ export class SchematicEntities {
 			.filter(([k, v]) => /^\w+$/.test(k) && /^\w+$/.test(String(v)))
 			.map(([k, v]) => k + "=" + v);
 		const key = "minecraft:" + id + (props.length ? "[" + props.join(",") + "]" : "");
+		return this.ownModel(key, () => this.assets.block(key));
+	}
+
+	private async itemModel(stack: any) {
+		const id = vanillaId(stack?.id ?? stack);
+		if (!id || id === "air" || !this.assets.item) return null;
+		return this.ownModel("item:" + id, () => this.assets.item!(id));
+	}
+
+	private async ownModel(key: string, load: () => Promise<THREE.Object3D | null>) {
 		const cached = this.models.get(key);
 		if (cached) return cached.clone();
-		const source = await this.assets.block(key);
+		const source = await load();
 		if (!source) return null;
 		const model = source.clone();
 		const cloneMaterial = (material: THREE.Material) => {
@@ -694,7 +715,7 @@ export class SchematicEntities {
 				const root = await this.entity(id, data);
 				// Minecraft measures from block corners. Mesh cells are centered on integers.
 				root.position.copy(position).addScalar(-0.5);
-				hitboxes.add(root, id, data);
+				hitboxes.add(root, id, data, (part, box) => this.picking.setHitbox(part, box));
 				if (!root.children.length) continue;
 				this.picking.place(root);
 				result.push(root);

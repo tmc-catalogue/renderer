@@ -922,6 +922,50 @@ export class Cubane {
 		return finish(rootGroup);
 	}
 
+	public async getItemMesh(id: string): Promise<THREE.Object3D | null> {
+		const exists = async (path: string) =>
+			!!(await this.assetLoader.getResourceString(`models/${path}.json`));
+		let path: string | undefined;
+		const block = id.replace(/^(waxed|infested)_/, "");
+		if (await exists(`item/${id}`)) path = `item/${id}`;
+		else
+			for (const candidate of [
+				`block/${block}_inventory`,
+				`block/${block}`,
+				`block/${block}_bottom`,
+			])
+				if (await exists(candidate)) {
+					path = candidate;
+					break;
+				}
+		const model = path ? await this.assetLoader.getModel(path) : undefined;
+		let mesh: THREE.Object3D;
+		if (model?.elements?.length)
+			mesh = await this.blockMeshBuilder.createBlockMesh(model, {}, undefined, "plains");
+		else if (/(^|_)(chest|shulker_box|skull|head)$/.test(id))
+			mesh = await this.getBlockMesh(
+				`minecraft:${id}${id.endsWith("chest") ? "[facing=south]" : ""}`
+			);
+		else return null;
+		let drawable = false;
+		mesh.traverse((part) => (drawable ||= part instanceof THREE.Mesh));
+		if (!drawable) return null;
+		const root = new THREE.Group();
+		root.add(mesh);
+		const {
+			rotation = [0, 0, 0],
+			translation = [0, 0, 0],
+			scale = [0.5, 0.5, 0.5],
+		} = model?.display?.fixed ?? {};
+		const [x, y, z] = rotation.map(THREE.MathUtils.degToRad);
+		root.rotation.set(x, y, z);
+		root.position.fromArray(translation).divideScalar(16);
+		root.scale.fromArray(scale);
+		const item = new THREE.Group();
+		item.add(root);
+		return item;
+	}
+
 	/**
 	 * Get an entity mesh with optional caching
 	 * @param entityType The entity type
