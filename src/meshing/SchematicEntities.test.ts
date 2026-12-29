@@ -270,6 +270,61 @@ describe("schematic entities", () => {
 			icon.mockRestore();
 		}
 	});
+	it("seats humanoid riders at the game's height and leaves other mobs standing", async () => {
+		const { builder } = setup();
+		const position = [0.5, 0.5, 0.5];
+		const roots = await builder.build(
+			["oak_boat", "minecart"].flatMap((id) =>
+				["zombie", "villager"].map((rider) => ({
+					id,
+					position,
+					nbt: { Passengers: [{ id: rider }] },
+				}))
+			),
+			bounds,
+			active
+		);
+		const riders = roots.map((root) => root.children.find((c) => c.userData.entityId)!);
+		expect(riders.map((rider) => +rider.position.y.toFixed(4))).toEqual([
+			-0.5125, 0.1875, -0.5125, 0.1875,
+		]);
+		const bent = riders.map((rider) => {
+			let angle = 0;
+			rider.traverse((part) => {
+				if (part.children.length && /^left_leg/.test(part.name)) angle = part.rotation.x;
+			});
+			return angle > 1;
+		});
+		expect(bent).toEqual([true, false, true, false]);
+	});
+	it("keeps held items on the arm of a seated mob", async () => {
+		const { builder } = setup();
+		const zombie = { id: "zombie", HandItems: [{ id: "minecraft:iron_sword" }, {}] };
+		const [standing, vehicle] = await builder.build(
+			[
+				{ id: "zombie", position: [0.5, 0.5, 0.5], nbt: zombie },
+				{ id: "oak_boat", position: [0.5, 0.5, 0.5], nbt: { Passengers: [zombie] } },
+			],
+			bounds,
+			active
+		);
+		const held = (root: THREE.Object3D) => {
+			let item: THREE.Object3D | undefined;
+			root.traverse((part) => {
+				if (part.children.length && /^right_arm/.test(part.name))
+					item ??= part.children.find(
+						(child) => (child as THREE.Mesh).geometry?.type === "PlaneGeometry"
+					);
+			});
+			assert.isDefined(item);
+			root.updateWorldMatrix(true, true);
+			return root.worldToLocal(item.getWorldPosition(new THREE.Vector3()));
+		};
+		const rest = held(standing);
+		expect(rest.toArray().map((n) => +n.toFixed(2))).toEqual([-0.38, 0.85, 0.32]);
+		const rider = vehicle.children.find((child) => child.userData.entityId)!;
+		expect(held(rider).distanceTo(rest)).toBeGreaterThan(0.2);
+	});
 	it("resolves bundled mob models, baby variants and custom geometry", () => {
 		const ids = Object.keys(metadata.items)
 			.filter((k) => k.endsWith("_spawn_egg"))

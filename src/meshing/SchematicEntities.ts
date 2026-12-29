@@ -11,6 +11,8 @@ import {
 	hitboxHeight,
 	isUpsideDown,
 	modelName,
+	passengerOffset,
+	sitsWhenRiding,
 	vanillaId,
 	vector,
 	type EntityRecord,
@@ -79,6 +81,27 @@ function poseStand(model: THREE.Object3D, data: Data) {
 			];
 		if (vector(angles, 3))
 			part.rotation.set(-radians(angles[0]), -radians(angles[1]), radians(angles[2]), "ZYX");
+	});
+}
+
+function findLimb(root: THREE.Object3D, name: string) {
+	let limb: THREE.Object3D | undefined;
+	root.traverse((part) => {
+		if (!limb && part.children.length && part.name.replace(/_\d+$/, "") === name) limb = part;
+	});
+	return limb;
+}
+
+const limbPattern = /^(left|right)_(leg|pants|shoe|arm|sleeve)$/;
+
+function poseSitting(root: THREE.Object3D) {
+	root.traverse((part) => {
+		if (!part.children.length) return;
+		const limb = limbPattern.exec(part.name.replace(/_\d+$/, ""));
+		if (!limb) return;
+		const side = limb[1] === "right" ? 1 : -1;
+		if (limb[2] === "arm" || limb[2] === "sleeve") part.rotation.set(Math.PI / 5, 0, 0);
+		else part.rotation.set(1.4137167, (-side * Math.PI) / 10, side * 0.07853982, "ZYX");
 	});
 }
 
@@ -367,6 +390,7 @@ export class SchematicEntities {
 			item.position.set((i === 0 ? 1 : -1) * 0.38, 0.85, -0.32);
 			item.rotation.z = i === 0 ? -0.6 : 0.6;
 			body.add(item);
+			findLimb(body, i === 0 ? "right_arm" : "left_arm")?.attach(item);
 		}
 	}
 
@@ -605,7 +629,7 @@ export class SchematicEntities {
 		}
 	}
 
-	private async entity(id: string, data: Data, depth = 0): Promise<THREE.Group> {
+	private async entity(id: string, data: Data, depth = 0, riding = false): Promise<THREE.Group> {
 		const root = new THREE.Group();
 		root.name = "entity:" + id;
 		root.userData.entityId = "minecraft:" + id;
@@ -613,12 +637,20 @@ export class SchematicEntities {
 		const [yaw, pitch] = vector(data.Rotation, 2) ? data.Rotation : [0, 0];
 		root.rotation.set(radians(pitch), -radians(yaw), 0, "YXZ");
 		await this.visual(root, id, data);
+		if (riding && sitsWhenRiding(id)) poseSitting(root);
 		if (isUpsideDown(id, data)) flip(root, hitboxHeight(id, data));
 		if (depth < 16 && Array.isArray(data.Passengers)) {
 			const height = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3()).y;
+			const count = data.Passengers.length;
 			for (const [index, rider] of data.Passengers.entries()) {
-				const passenger = await this.entity(vanillaId(rider.id), rider, depth + 1);
-				passenger.position.set(0, height * 0.75, (index - (data.Passengers.length - 1) / 2) * 0.65);
+				const riderId = vanillaId(rider.id);
+				const passenger = await this.entity(riderId, rider, depth + 1, true);
+				const seat = passengerOffset(id, data, riderId, rider, index, count);
+				passenger.position.set(
+					0,
+					seat?.y ?? height * 0.75,
+					seat?.z ?? (index - (count - 1) / 2) * 0.65
+				);
 				passenger.rotation.y -= root.rotation.y;
 				root.add(passenger);
 			}

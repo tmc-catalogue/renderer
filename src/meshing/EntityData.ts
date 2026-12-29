@@ -253,3 +253,111 @@ export function hitboxScale(id: string, data: Record<string, any>): number {
 export function mobSize(id: string) {
 	return mobSizes[id];
 }
+
+const passengerHeights: Record<string, number> = {
+	cat: 0.5125,
+	chicken: 0.7,
+	cow: 1.36875,
+	donkey: 1.1125,
+	drowned: 2.0125,
+	elder_guardian: 2.350625,
+	enderman: 2.80625,
+	endermite: 0.2375,
+	evoker: 2,
+	ghast: 4.0625,
+	fox: 0.6375,
+	frog: 0.375,
+	goat: 1.1125,
+	guardian: 0.975,
+	hoglin: 1.49375,
+	horse: 1.44375,
+	husk: 2.075,
+	illusioner: 2,
+	llama: 1.37,
+	mooshroom: 1.36875,
+	mule: 1.2125,
+	ocelot: 0.6375,
+	parrot: 0.4625,
+	phantom: 0.3375,
+	pig: 0.86875,
+	piglin: 2.0125,
+	piglin_brute: 2.0125,
+	pillager: 2,
+	ravager: 2.2625,
+	sheep: 1.2375,
+	silverfish: 0.2375,
+	skeleton_horse: 1.31875,
+	sniffer: 2.09375,
+	spider: 0.765,
+	trader_llama: 1.37,
+	turtle: 0.55625,
+	vex: 0.7375,
+	vindicator: 2,
+	warden: 3.15,
+	witch: 2.2625,
+	wolf: 0.81875,
+	zoglin: 1.49375,
+	zombie: 2.0125,
+	zombie_horse: 1.31875,
+	zombie_villager: 2.125,
+	zombified_piglin: 2,
+};
+
+const passengerShifts: Record<string, number> = {
+	chicken: -0.1,
+	fox: -0.25,
+	frog: -0.25,
+	llama: -0.3,
+	ravager: -0.0625,
+	trader_llama: -0.3,
+	turtle: -0.25,
+	wolf: -0.0625,
+};
+
+const seatDepths: Record<string, number> = {
+	bogged: 0.7,
+	drowned: 0.7,
+	evoker: 0.6,
+	frostbite: 0.7,
+	husk: 0.7,
+	illusioner: 0.6,
+	mannequin: 0.6,
+	parched: 0.7,
+	piglin: 0.7,
+	piglin_brute: 0.7,
+	pillager: 0.6,
+	player: 0.6,
+	skeleton: 0.7,
+	stray: 0.7,
+	vindicator: 0.6,
+	wither_skeleton: 0.875,
+	zombie: 0.7,
+	zombie_villager: 0.7,
+	zombified_piglin: 0.7,
+};
+
+const isBoat = (id: string) => /(^|_)(boat|raft)$/.test(id);
+
+export function sitsWhenRiding(id: string) {
+	return Object.prototype.hasOwnProperty.call(seatDepths, id);
+}
+
+export function passengerOffset(
+	vehicle: string,
+	vehicleData: Record<string, any>,
+	rider: string,
+	riderData: Record<string, any>,
+	index: number,
+	count: number
+): { y: number; z: number } | null {
+	const depth = (seatDepths[rider] ?? 0) * hitboxScale(rider, riderData);
+	if (isBoat(vehicle)) {
+		const z = count > 1 ? (index === 0 ? 0.2 : -0.6) : vehicle.includes("chest_") ? 0.15 : 0;
+		return { y: (vehicle.endsWith("raft") ? 0.5 : 0.1875) - depth, z };
+	}
+	if (/(^|_)minecart$/.test(vehicle)) return { y: 0.1875 - depth, z: 0 };
+	const height = passengerHeights[vehicle] ?? mobSizes[vehicle]?.[1];
+	if (height === undefined) return null;
+	const scale = hitboxScale(vehicle, vehicleData);
+	return { y: height * scale - depth, z: (passengerShifts[vehicle] ?? 0) * scale };
+}
