@@ -5,6 +5,7 @@ import { type EntityRecord } from "./EntityData";
 interface Assets {
     block(state: string): Promise<THREE.Object3D | null>;
     texture(path: string): Promise<THREE.Texture>;
+    item?(id: string): Promise<THREE.Object3D | null>;
 }
 type Data = Record<string, any>;
 export declare class SchematicEntities {
@@ -23,6 +24,8 @@ export declare class SchematicEntities {
     private framePieces;
     private frame;
     private block;
+    private itemModel;
+    private ownModel;
     private label;
     private packMaps;
     private skin;

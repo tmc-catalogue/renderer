@@ -15,7 +15,9 @@ export declare class EntityPicking {
     private owners;
     private batches;
     private bounds;
+    private hitboxes;
     register(root: THREE.Group, nbt: PickedEntity["nbt"]): void;
+    setHitbox(root: THREE.Object3D, box: THREE.Box3): void;
     /** Record the transformed model bounds in schematic space before instancing. */
     place(root: THREE.Group): void;
     batch(mesh: THREE.InstancedMesh, parts: {

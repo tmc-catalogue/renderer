@@ -16,6 +16,7 @@ export declare class BlockShapes {
     prefetch(states: Iterable<string>): Promise<void>;
     /** Resource packs change models. */
     clear(): void;
+    has(state: string): boolean;
     box(state: string): THREE.Box3;
     /** `ray` is in the cell's local space. */
     hit(state: string, ray: THREE.Ray): boolean;

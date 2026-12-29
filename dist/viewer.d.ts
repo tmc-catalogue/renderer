@@ -132,6 +132,7 @@ export declare class SchematicViewer {
     private flySpeedListeners;
     private highlight;
     private highlightingEntity;
+    private highlightRequest;
     private blockShapes?;
     private source;
     private observedSource;

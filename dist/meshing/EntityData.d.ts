@@ -30,4 +30,9 @@ export declare function isUpsideDown(id: string, data: Record<string, any>): boo
 export declare function hitboxHeight(id: string, data: Record<string, any>): number | null;
 export declare function hitboxScale(id: string, data: Record<string, any>): number;
 export declare function mobSize(id: string): [number, number] | null;
+export declare function sitsWhenRiding(id: string): boolean;
+export declare function passengerOffset(vehicle: string, vehicleData: Record<string, any>, rider: string, riderData: Record<string, any>, index: number, count: number): {
+    y: number;
+    z: number;
+} | null;
 //# sourceMappingURL=EntityData.d.ts.map

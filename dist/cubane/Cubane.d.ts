@@ -213,6 +213,7 @@ export declare class Cubane {
      * @returns Promise<THREE.Object3D> The block mesh
      */
     getBlockMesh(blockString: string, biome?: string, useCache?: boolean, nbtData?: Record<string, any>): Promise<THREE.Object3D>;
+    getItemMesh(id: string): Promise<THREE.Object3D | null>;
     /**
      * Get an entity mesh with optional caching
      * @param entityType The entity type
