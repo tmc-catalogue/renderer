@@ -1289,11 +1289,15 @@ export class ResourcePackManager {
 	}
 
 	private async cachePackBlob(sourceUrl: string, blob: Blob): Promise<void> {
-		await this.dbPut("packBlobs", {
-			id: `url:${sourceUrl}`,
-			blob,
-			cachedAt: Date.now(),
-		});
+		try {
+			await this.dbPut("packBlobs", {
+				id: `url:${sourceUrl}`,
+				blob,
+				cachedAt: Date.now(),
+			});
+		} catch (error) {
+			console.warn("[ResourcePackManager] Pack download was not cached:", error);
+		}
 	}
 
 	private async getPackFromCache(sourceUrl: string): Promise<Blob | null> {

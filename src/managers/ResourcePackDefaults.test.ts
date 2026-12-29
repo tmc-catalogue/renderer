@@ -40,6 +40,26 @@ describe("default resource packs", () => {
 		]);
 	});
 
+	it("keeps using a pack the browser refuses to store", async () => {
+		const { packs } = manager();
+		vi.mocked(packs.loadPackFromBlob).mockRestore();
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		(packs as any).db = {
+			transaction: () => ({
+				objectStore: () => ({
+					put: () => {
+						throw new DOMException("BlobURLs are not yet supported", "DataCloneError");
+					},
+				}),
+			}),
+		};
+		(packs as any).parsePackBlob = async () => ({ name: "vanillaPack", hash: "h" });
+		(packs as any).triggerRebuild = async () => {};
+		const blob = new Blob(["v"]);
+		expect(await packs.getResourcePackBlobs({ vanillaPack: async () => blob })).toEqual([blob]);
+		expect(warn).toHaveBeenCalledOnce();
+	});
+
 	it("reports a failed download and still adds the others", async () => {
 		const { packs, loaded } = manager();
 		const log = vi.spyOn(console, "error").mockImplementation(() => {});

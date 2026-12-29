@@ -101,16 +101,30 @@ export class ResourcePackManager {
 	// ==================== Database Management ====================
 
 	private async initDB(): Promise<void> {
-		return new Promise((resolve, reject) => {
-			const request = indexedDB.open("ResourcePacksDB", 3);
+		return new Promise((resolve) => {
+			const memoryOnly = (error: unknown) => {
+				console.warn("[ResourcePackManager] Packs will not be stored:", error);
+				resolve();
+			};
+			let request: IDBOpenDBRequest;
+			try {
+				request = indexedDB.open("ResourcePacksDB", 3);
+			} catch (error) {
+				memoryOnly(error);
+				return;
+			}
 
-			request.onerror = () => reject(new Error("Error opening database"));
+			request.onerror = () => memoryOnly(request.error);
 
 			request.onsuccess = async (event) => {
 				this.db = (event.target as IDBOpenDBRequest).result;
-				// Load packs from DB into memory
-				await this.loadPacksFromDB();
-				resolve();
+				try {
+					// Load packs from DB into memory
+					await this.loadPacksFromDB();
+					resolve();
+				} catch (error) {
+					memoryOnly(error);
+				}
 			};
 
 			request.onupgradeneeded = (event) => {
@@ -165,29 +179,27 @@ export class ResourcePackManager {
 
 	private async savePack(pack: StoredResourcePack): Promise<void> {
 		await this.ensureDbInitialized();
-		return new Promise((resolve, reject) => {
-			if (!this.db) {
-				reject(new Error("Database not initialized"));
-				return;
-			}
-
-			const transaction = this.db.transaction(["packs"], "readwrite");
-			const store = transaction.objectStore("packs");
-			const request = store.put(pack);
-
-			request.onerror = () => reject(new Error("Error saving pack"));
-			request.onsuccess = () => {
-				this.packs.set(pack.id, pack);
-				resolve();
-			};
-		});
+		this.packs.set(pack.id, pack);
+		const { db } = this;
+		if (!db) return;
+		try {
+			await new Promise<void>((resolve, reject) => {
+				const transaction = db.transaction(["packs"], "readwrite");
+				transaction.oncomplete = () => resolve();
+				transaction.onerror = transaction.onabort = () => reject(transaction.error);
+				transaction.objectStore("packs").put(pack);
+			});
+		} catch (error) {
+			console.warn(`[ResourcePackManager] Keeping ${pack.name} for this session only:`, error);
+		}
 	}
 
 	private async deletePack(packId: string): Promise<void> {
 		await this.ensureDbInitialized();
 		return new Promise((resolve, reject) => {
 			if (!this.db) {
-				reject(new Error("Database not initialized"));
+				this.packs.delete(packId);
+				resolve();
 				return;
 			}
 
@@ -1191,10 +1203,13 @@ export class ResourcePackManager {
 
 			const transaction = this.db.transaction(["cache"], "readwrite");
 			const store = transaction.objectStore("cache");
-			store.put({ url, data: blob });
-
 			transaction.oncomplete = () => resolve();
-			transaction.onerror = () => resolve();
+			transaction.onerror = transaction.onabort = () => resolve();
+			try {
+				store.put({ url, data: blob });
+			} catch {
+				resolve();
+			}
 		});
 	}
 
