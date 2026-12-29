@@ -414,6 +414,7 @@ describe("connected glass surfaces", () => {
 		);
 		expect(meshes.map((m) => m.name)).toEqual(["translucent-surfaces"]);
 		const mixed = meshes[0].geometry;
+		expect(mixed.boundingBox?.isEmpty()).toBe(false);
 		expect(mixed.getAttribute("aEdges")).toBeInstanceOf(THREE.Uint8BufferAttribute);
 		expect(mixed.getAttribute("aCorners")).toBeInstanceOf(THREE.Uint8BufferAttribute);
 		expect(mixed.getAttribute("aSurfaceLayer").array).toEqual(new Float32Array(32).fill(32, 24));

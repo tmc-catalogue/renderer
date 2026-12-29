@@ -740,6 +740,7 @@ function batchGeometry(batches: FaceBatch[], water?: Batch) {
 	geometry.setAttribute("aDarken", shade);
 	if (layers) geometry.setAttribute("aSurfaceLayer", layers);
 	geometry.setIndex(indices);
+	geometry.computeBoundingBox();
 	geometry.computeBoundingSphere();
 	return { geometry, centers, cells };
 }
