@@ -31,7 +31,7 @@ fn neighborOccludes(cell: vec3<u32>, side: u32, sourceFlags: u32) -> bool {
   }
   let nu = vec3<u32>(n);
   let pv = grid[(nu.y * dims.sz + nu.z) * dims.sx + nu.x];
-  if (pv == 0u) { return false; }
+  if (pv == 0u || pv >= arrayLength(&desc)) { return false; }
   let neighborFlags = desc[pv].w;
   let fluid = sourceFlags & 192u;
   return (neighborFlags & (1u << side)) != 0u ||
@@ -61,7 +61,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cell = vec3<u32>(gid.x, gid.y + dims.y0, gid.z);
   let ci = (cell.y * dims.sz + cell.z) * dims.sx + cell.x;
   let pv = grid[ci];
-  if (pv == 0u) { return; }
+  if (pv == 0u || pv >= arrayLength(&desc)) { return; }
   let d0 = desc[pv];
   let d1 = desc2[pv];
   let triStart = d0.z;
@@ -125,7 +125,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cell = vec3<u32>(gid.x, gid.y + dims.y0, gid.z);
   let ci = (cell.y * sz + cell.z) * sx + cell.x;
   let pv = grid[ci];
-  if (pv == 0u) { return; }
+  if (pv == 0u || pv >= arrayLength(&desc)) { return; }
 
   let d0 = desc[pv];
   let d1 = desc2[pv];
