@@ -176,19 +176,21 @@ describe("atlas construction", () => {
 		const single = [30, 50, 70, 90];
 		put(48, 16, single);
 		const original = data.slice();
-		const levels: ImageData[] = [];
 		vi.stubGlobal(
 			"ImageData",
 			class {
 				constructor(
 					readonly data: Uint8ClampedArray,
-					readonly width: number
+					readonly width: number,
+					readonly height: number
 				) {}
 			}
 		);
+		const base = new ImageData(data, 64, 64);
 		vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
-			getImageData: () => ({ data }),
-			putImageData: (image: ImageData) => levels.push(image),
+			getImageData: (_x: number, _y: number, w: number, h: number) =>
+				w === 64 ? base : new ImageData(new Uint8ClampedArray(w * h * 4), w, h),
+			putImageData: vi.fn(),
 			drawImage: vi.fn(),
 		} as any);
 		const loader = new AssetLoader(false);
@@ -202,8 +204,12 @@ describe("atlas construction", () => {
 			])
 		);
 		expect(data).toEqual(original);
-		expect(levels.map((level) => level.width)).toEqual([32, 16, 8, 4]);
-		for (const level of levels) {
+		// Check the actual upload sources. Canvas uploads can swap red and blue on Linux.
+		const levels = texture.mipmaps;
+		expect(levels.map((level) => level.width)).toEqual([64, 32, 16, 8, 4, 2, 1]);
+		for (const level of levels) expect(level).toBeInstanceOf(ImageData);
+		expect(levels[0]).toBe(base);
+		for (const level of levels.slice(1, 5) as ImageData[]) {
 			const x = level.width / 4;
 			const pixel = (col: number) => {
 				const offset = (x * level.width + col) * 4;
