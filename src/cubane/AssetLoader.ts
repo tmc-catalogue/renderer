@@ -1282,7 +1282,6 @@ export class AssetLoader {
 		atlas: HTMLCanvasElement,
 		uvMap: Map<string, { u: number; v: number; width: number; height: number }>
 	): void {
-		const levels: HTMLCanvasElement[] = [atlas];
 		// Cutout-aware downsampling: thin alpha features (redstone dust lines, repeater
 		// details, leaves) erode under plain box filtering — averaged alpha drops below
 		// the 0.5 discard (see-through at oblique angles) and RGB is dragged to black by
@@ -1293,17 +1292,17 @@ export class AssetLoader {
 		// whole down to level 4 (16px -> 1px) and keeps a gap of 16 >> level texels.
 		// Sampling stops at ATLAS_MIP_CAP (level 3: 2x2 tiles, 2px gaps); levels 1-4
 		// are still built per tile so the chain stays sensible below it.
-		// getImageData already returns an independent snapshot. Only write to the next level.
-		let cur = atlas
+		// Direct canvas uploads can swap red and blue in WebGL (Zen on Linux).
+		// Give Three.js explicit RGBA pixels at every level, including level zero.
+		const base = atlas
 			.getContext("2d", { willReadFrequently: true })!
-			.getImageData(0, 0, atlas.width, atlas.height).data;
+			.getImageData(0, 0, atlas.width, atlas.height);
+		const levels = [base];
+		let cur = base.data;
 		const W = atlas.width;
 		let curW = W;
 		for (let lev = 1; lev <= 4; lev++) {
 			const size = W >> lev;
-			const c = document.createElement("canvas");
-			c.width = size;
-			c.height = size;
 			const next = new Uint8ClampedArray(size * size * 4);
 			const rects: { x: number; y: number; width: number; height: number }[] = [];
 			for (const t of uvMap.values()) {
@@ -1355,13 +1354,14 @@ export class AssetLoader {
 			// Gutters after every body: each tile's own edge fills half the gap around it,
 			// so filtering at a block edge stays on the block's own colours.
 			extrudeTileGutters(next, size, rects, Math.max(1, (ATLAS_PADDING >> lev) >> 1));
-			c.getContext("2d")!.putImageData(new ImageData(next, size, size), 0, 0);
-			levels.push(c);
+			levels.push(new ImageData(next, size, size));
 			cur = next;
 			curW = size;
 		}
 		// levels below tiles (never sampled, see ATLAS_MIP_CAP): cascade whole-canvas for chain completeness
-		let prev = levels[levels.length - 1];
+		let prev = document.createElement("canvas");
+		prev.width = prev.height = curW;
+		prev.getContext("2d")!.putImageData(levels[levels.length - 1], 0, 0);
 		for (let size = W >> 5; size >= 1; size >>= 1) {
 			const c = document.createElement("canvas");
 			c.width = size;
@@ -1369,7 +1369,7 @@ export class AssetLoader {
 			const g = c.getContext("2d")!;
 			g.imageSmoothingEnabled = true;
 			g.drawImage(prev, 0, 0, prev.width, prev.height, 0, 0, size, size);
-			levels.push(c);
+			levels.push(g.getImageData(0, 0, size, size));
 			prev = c;
 		}
 		tex.mipmaps = levels;
